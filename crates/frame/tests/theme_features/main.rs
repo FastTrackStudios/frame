@@ -3,5 +3,6 @@
 
 mod batch;
 mod compat;
+mod field;
 mod list;
 mod text;

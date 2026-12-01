@@ -27,7 +27,7 @@ nice-plug = ["cpu", "dep:nice-plug-core"]
 render = ["dep:base64", "dep:peniko", "dep:roxmltree", "dep:skrifa", "dep:taffy", "image/gif", "image/jpeg", "image/webp"]
 runtime = ["dep:miniz_oxide"]
 svg_export = ["dep:fixed", "dep:rust_decimal", "dep:svg"]
-theme = ["render"]
+theme = ["render", "dep:unicode-segmentation"]
 
 [dependencies]
 anyrender = { workspace = true, optional = true }
@@ -35,6 +35,7 @@ anyrender_svg = { workspace = true, optional = true }
 anyrender_vello = { workspace = true, optional = true }
 base64 = { workspace = true, optional = true }
 blake3 = { workspace = true }
+unicode-segmentation = { workspace = true, optional = true }
 chrono = { workspace = true, features = ["clock", "serde", "std", "wasmbind"], optional = true }
 facet = { workspace = true }
 facet-styx = { workspace = true, optional = true }
