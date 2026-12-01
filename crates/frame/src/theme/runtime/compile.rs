@@ -149,6 +149,9 @@ pub(crate) struct Role {
     pub(crate) authored: (f64, f64),
     /// Every binding that is not a constant.
     pub(crate) binds: Vec<Bound>,
+    /// Each host slot's arguments, in the order written: tokens inlined,
+    /// fields resolved, constants folded.
+    pub(crate) slot_args: HashMap<NodeId, Vec<(String, Expr)>>,
     /// Layouts by size, built on first use.
     pub(crate) plans: Mutex<HashMap<PlanKey, Arc<Plan>>>,
 }
@@ -362,6 +365,26 @@ impl Theme {
             .is_some_and(|r| r.binds.iter().any(|b| b.class == Class::Live))
     }
 
+    /// The schema slots `role` reads, in slot order: its bindings' and its
+    /// host slots' arguments'. A host with a wide schema fills only these
+    /// for an instance of `role`; no other slot is ever asked for.
+    #[must_use]
+    pub fn fields_read(&self, role: &str) -> Vec<u32> {
+        let Some(r) = self.roles.get(role) else {
+            return Vec::new();
+        };
+        let mut slots = std::collections::BTreeSet::new();
+        let exprs = r
+            .binds
+            .iter()
+            .map(|b| &b.expr)
+            .chain(r.slot_args.values().flatten().map(|(_, e)| e));
+        for e in exprs {
+            slots.extend(e.refs().slots);
+        }
+        slots.into_iter().collect()
+    }
+
     /// The host's schema this theme was compiled against.
     #[must_use]
     pub fn schema(&self) -> &Schema {
@@ -468,11 +491,56 @@ fn compile_role(
     };
 
     let mut binds = Vec::new();
+    let mut slot_args: HashMap<NodeId, Vec<(String, Expr)>> = HashMap::new();
     let ids: Vec<NodeId> = scene.walk(root);
     for id in ids {
         let Some(node) = scene.node_mut(id) else {
             continue;
         };
+        // A host slot's arguments: written here, or copied out of a
+        // component and parsed there.
+        if node.name.starts_with(crate::theme::runtime::expand::SLOT) {
+            let written = std::mem::take(&mut node.args).into_iter().map(|a| {
+                (
+                    a.name,
+                    crate::theme::expr::parse(&a.expr).map_err(|e| e.to_string()),
+                )
+            });
+            let copied = expanded
+                .slot_args
+                .get(&id)
+                .into_iter()
+                .flatten()
+                .map(|p| (p.prop.clone(), p.expr.clone()));
+            for (name, parsed) in written.chain(copied).collect::<Vec<_>>() {
+                let mut err = |message: String| {
+                    diags.push(Diagnostic {
+                        role: Some(role.to_owned()),
+                        node: Some(node.name.clone()),
+                        message,
+                    });
+                };
+                let mut expr = match parsed {
+                    Ok(e) => e,
+                    Err(e) => {
+                        err(format!("arg:{name}: {e}"));
+                        continue;
+                    }
+                };
+                if let Err(t) = expr.inline_tokens(&mut |t| tokens.get(t).cloned()) {
+                    err(format!("arg:{name}: no token `${t}`"));
+                    continue;
+                }
+                if let Err(f) = expr.resolve_fields(&mut |f| schema.slot(f)) {
+                    err(format!(
+                        "arg:{name}: the host has no field `{f}` (fields: {})",
+                        schema.names().collect::<Vec<_>>().join(", ")
+                    ));
+                    continue;
+                }
+                slot_args.entry(id).or_default().push((name, expr.fold()));
+            }
+        }
         // Written here, or copied out of a component and parsed there.
         let declared = std::mem::take(&mut node.bind).into_iter().map(|b| {
             crate::theme::runtime::expand::Parsed {
@@ -547,6 +615,7 @@ fn compile_role(
         root,
         authored,
         binds,
+        slot_args,
         plans: Mutex::new(HashMap::new()),
     })
 }

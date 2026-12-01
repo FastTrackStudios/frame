@@ -104,11 +104,29 @@ impl Rgba {
         }
     }
 
-    /// Relative luminance (sRGB coefficients over the encoded channels —
-    /// the cheap reading every theme tool uses to pick ink).
+    /// Luma: the sRGB coefficients over the *encoded* (gamma) channels —
+    /// the cheap reading every theme tool uses to pick ink. Mid-grey
+    /// (`#808080`) is about 0.5 here, so compare it against 0.5; WCAG's
+    /// 0.179 threshold belongs to [`Rgba::luminance`], where the same grey
+    /// is about 0.22.
     #[must_use]
     pub fn luma(self) -> f64 {
         0.2126 * f64::from(self.r) + 0.7152 * f64::from(self.g) + 0.0722 * f64::from(self.b)
+    }
+
+    /// Relative luminance as WCAG defines it: the same coefficients over
+    /// the *linear* channels. A ground above about 0.179 takes dark ink.
+    #[must_use]
+    pub fn luminance(self) -> f64 {
+        let lin = |v: f32| {
+            let v = f64::from(v).clamp(0.0, 1.0);
+            if v <= 0.04045 {
+                v / 12.92
+            } else {
+                ((v + 0.055) / 1.055).powf(2.4)
+            }
+        };
+        0.2126 * lin(self.r) + 0.7152 * lin(self.g) + 0.0722 * lin(self.b)
     }
 }
 
