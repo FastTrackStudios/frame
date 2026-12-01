@@ -68,6 +68,7 @@
 //! is; one reading `track.name` is recorded; one reading only `w` is baked
 //! into the layout.
 
+mod batch;
 mod compile;
 mod draw;
 mod expand;
@@ -76,6 +77,7 @@ mod layout;
 mod plan;
 mod schema;
 
+pub use batch::{Batch, Change};
 pub use compile::{Diagnostic, Theme};
 pub use draw::{Fields, Slot};
 pub use layer::layer;

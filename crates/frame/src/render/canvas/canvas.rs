@@ -475,6 +475,17 @@ impl Canvas for Tally {
         self.layers += 1;
     }
     fn pop(&mut self) {}
+    // Counted as what they are, not built into paths first: a tally
+    // measures the caller, not path building.
+    fn fill_rounded(&mut self, _: Affine, _: &Brush, _: Option<Affine>, _: &RoundedRect) {
+        self.fills += 1;
+    }
+    fn stroke_rounded(&mut self, _: Affine, _: &Stroke, _: &Brush, _: &RoundedRect) {
+        self.strokes += 1;
+    }
+    fn push_clip_rounded(&mut self, _: Affine, _: &RoundedRect) {
+        self.layers += 1;
+    }
 }
 
 #[cfg(feature = "host-scene")]

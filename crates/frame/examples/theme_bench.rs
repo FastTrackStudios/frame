@@ -458,6 +458,43 @@ fn main() {
         measure(10, || record(&theme, &editor, &mut rec)),
     );
 
+    // ── a batch: the notes as instances the theme keeps ──
+    let notes: Vec<&View> = editor.iter().filter(|v| v.role == "midi.note").collect();
+    let mut batch = theme.batch("midi.note").expect("a role");
+    for v in &notes {
+        batch.push(v.size, v.at, v.values.clone());
+    }
+    // A view of the editor: 1,600 px of time, every key.
+    let viewport = kurbo::Rect::new(0.0, 0.0, 1600.0, KEYS as f64 * 12.0);
+    let mut tally = frame::render::canvas::Tally::default();
+    let mut shown = 0;
+    row(
+        &mut rows,
+        "batch of 10,000 notes: first paint of the ~180 in view",
+        1,
+        once(|| shown = batch.paint(&theme, &mut tally, viewport)),
+    );
+    row(
+        &mut rows,
+        "batch of 10,000 notes: a steady frame (nothing changed)",
+        shown,
+        measure(30, || {
+            batch.paint(&theme, &mut tally, viewport);
+        }),
+    );
+    let selected = slot("note.selected") as u32;
+    let mut on = false;
+    row(
+        &mut rows,
+        "batch of 10,000 notes: one note selected, the frame after",
+        shown,
+        measure(30, || {
+            on = !on;
+            batch.set(3, selected, Value::Bool(on));
+            batch.paint(&theme, &mut tally, viewport);
+        }),
+    );
+
     // ── hit testing ──
     row(
         &mut rows,
@@ -586,6 +623,7 @@ fn main() {
         };
         bound("live pass, the mixer", LIVE_ALLOCS_PER_STRIP);
         bound("record the arrangement", RECORD_ALLOCS_PER_INSTANCE);
+        bound("batch of 10,000 notes: a steady frame", 0.0);
         println!("bounds hold");
     }
 }
