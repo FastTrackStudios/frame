@@ -74,6 +74,7 @@ mod draw;
 mod expand;
 mod layer;
 mod layout;
+mod list;
 mod plan;
 mod schema;
 
@@ -81,6 +82,7 @@ pub use batch::{Batch, Change};
 pub use compile::{Diagnostic, Theme};
 pub use draw::{Fields, Slot};
 pub use layer::layer;
+pub use list::{List, ListKey, ListLayout, Row, Selection};
 pub use schema::Schema;
 
 pub use crate::render::canvas::{Canvas, Font, Recording, TextAlign, TextRun};

@@ -1,0 +1,13 @@
+<Document>
+  <Page name="list.row">
+    <Frame name="Row" w=280 h=22 bind:fill="track.selected ? mix($ground, $accent, 0.25) : $ground">
+      <Rectangle name="Swatch" x=6 y=6 w=10 h=10 radius=2 bind:fill="track.color" />
+      <Text name="Name" x=22 y=4 w=250 h=14 size=11 truncate="end" bind:w="w - 30" bind:text="track.name" bind:fill="$text">Name</Text>
+    </Frame>
+  </Page>
+  <Page name="list.header">
+    <Frame name="Header" w=280 h=26 bind:fill="mix($ground, $text, 0.08)">
+      <Text name="Title" x=8 y=6 w=260 h=14 size=11 weight=600 truncate="end" bind:w="w - 16" bind:text="track.name" bind:fill="$text">Section</Text>
+    </Frame>
+  </Page>
+</Document>

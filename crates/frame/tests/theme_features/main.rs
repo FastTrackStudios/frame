@@ -3,4 +3,5 @@
 
 mod batch;
 mod compat;
+mod list;
 mod text;

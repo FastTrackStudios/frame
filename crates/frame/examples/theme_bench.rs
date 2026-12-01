@@ -63,6 +63,7 @@ const SOURCES: &[(&str, &str)] = &[
     ("strip.frame", include_str!("../benches/pack/strip.frame")),
     ("editor.frame", include_str!("../benches/pack/editor.frame")),
     ("band.frame", include_str!("../benches/pack/band.frame")),
+    ("list.frame", include_str!("../benches/pack/list.frame")),
 ];
 
 const TRACKS: usize = 100;
@@ -341,7 +342,7 @@ fn main() {
     });
     row(
         &mut rows,
-        "parse and compile the pack (7 files), cold",
+        "parse and compile the pack (8 files), cold",
         1,
         cold,
     );
@@ -495,6 +496,51 @@ fn main() {
         }),
     );
 
+    // ── a list of 100,000 rows, a section header every 50 ──
+    const LIST: usize = 100_000;
+    let list_rows: Vec<Vec<Value>> = (0..LIST).map(|i| values(i)[..6].to_vec()).collect();
+    let mut layout = frame::theme::runtime::ListLayout::new(
+        (0..LIST).map(|i| if i.is_multiple_of(50) { 26.0 } else { 22.0 }),
+    );
+    layout.set_headers((0..LIST).step_by(50).collect());
+    let view = kurbo::Rect::new(0.0, 0.0, 280.0, 900.0);
+    let mut list = frame::theme::runtime::List::new();
+    let row_of = |i: usize| frame::theme::runtime::Row {
+        key: i as u64,
+        role: if i.is_multiple_of(50) {
+            "list.header"
+        } else {
+            "list.row"
+        },
+        values: &list_rows[i],
+    };
+    let mut scroll = 1_000_000.0;
+    row(
+        &mut rows,
+        "list of 100,000 rows: first paint of a 900 px view",
+        1,
+        once(|| {
+            list.paint(&theme, &mut tally, &layout, scroll, view, row_of);
+        }),
+    );
+    row(
+        &mut rows,
+        "list of 100,000 rows: a steady frame",
+        1,
+        measure(30, || {
+            list.paint(&theme, &mut tally, &layout, scroll, view, row_of);
+        }),
+    );
+    row(
+        &mut rows,
+        "list of 100,000 rows: scrolled one row (22 px) a frame",
+        1,
+        measure(30, || {
+            scroll += 22.0;
+            list.paint(&theme, &mut tally, &layout, scroll, view, row_of);
+        }),
+    );
+
     // ── hit testing ──
     row(
         &mut rows,
@@ -624,6 +670,7 @@ fn main() {
         bound("live pass, the mixer", LIVE_ALLOCS_PER_STRIP);
         bound("record the arrangement", RECORD_ALLOCS_PER_INSTANCE);
         bound("batch of 10,000 notes: a steady frame", 0.0);
+        bound("list of 100,000 rows: a steady frame", 0.0);
         println!("bounds hold");
     }
 }

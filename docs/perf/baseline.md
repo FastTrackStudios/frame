@@ -202,3 +202,18 @@ without building their paths):
 | Batch, one note selected, the frame after | 11.5 µs | 2 |
 
 `just bench --check` bounds the steady frame at 0 allocations.
+
+## A virtualised list (#63)
+
+`ListLayout` (row heights in a prefix-sum index, sticky headers),
+`Selection` (click and keys) and `List` (the rows in view painted, each
+row's commands kept by its key and values). 100,000 rows, a section header
+every 50, a 900 px view, into a `Tally`:
+
+| What | Time | Allocations |
+|---|---:|---:|
+| First paint (about 40 rows recorded) | 1.3 ms | 11,333 |
+| A steady frame | 2.2 µs | **0** |
+| Scrolled one row a frame (one row recorded each) | 24 µs | 259 |
+
+`just bench --check` bounds the steady frame at 0 allocations.
