@@ -70,6 +70,7 @@
 
 mod batch;
 mod compile;
+mod drag;
 mod draw;
 mod expand;
 mod field;
@@ -81,6 +82,7 @@ mod schema;
 
 pub use batch::{Batch, Change};
 pub use compile::{Diagnostic, Theme};
+pub use drag::{Drag, DragView, Release, THRESHOLD, autoscroll, insertion, marker_y, reorder};
 pub use draw::{Fields, Slot};
 pub use field::{Edit, FieldKey, FieldView, TextField};
 pub use layer::layer;
