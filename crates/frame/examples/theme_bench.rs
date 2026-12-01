@@ -396,6 +396,27 @@ fn main() {
         measure(10, || record(&theme, &arrangement, &mut rec)),
     );
     let arrangement_cmds = rec.len();
+    // The same arrangement with eight take names among its items, where
+    // every item above has its own: what unrepeated text costs.
+    let few_theme = Theme::from_sources(SOURCES, schema(), None).expect("compiles");
+    let mut few_names = self::arrangement();
+    for (i, v) in few_names.iter_mut().enumerate() {
+        v.values[slot("item.name")] = Value::text(&format!("Take {}", i % 8));
+    }
+    row(
+        &mut rows,
+        "the same, with 8 item names in place of 5,000",
+        few_names.len(),
+        measure(10, || record(&few_theme, &few_names, &mut rec)),
+    );
+    theme.keep_pictures(false);
+    row(
+        &mut rows,
+        "the same, pictures not kept (`keep_pictures(false)`)",
+        arrangement.len(),
+        measure(10, || record(&theme, &arrangement, &mut rec)),
+    );
+    theme.keep_pictures(true);
     row(
         &mut rows,
         "record the mixer: 64 strips",
@@ -512,6 +533,6 @@ fn main() {
 }
 
 /// The most a strip's live pass may allocate (the baseline, rounded up).
-const LIVE_ALLOCS_PER_STRIP: f64 = 23.0;
+const LIVE_ALLOCS_PER_STRIP: f64 = 11.0;
 /// The most an arrangement instance's record may allocate.
-const RECORD_ALLOCS_PER_INSTANCE: f64 = 263.0;
+const RECORD_ALLOCS_PER_INSTANCE: f64 = 199.0;

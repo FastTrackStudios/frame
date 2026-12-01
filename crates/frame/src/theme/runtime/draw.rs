@@ -53,6 +53,147 @@ impl Scope for InstanceScope<'_> {
     }
 }
 
+/// The canvas a record pass paints through: a clip closed and at once
+/// opened again the same is left open.
+///
+/// A page's pictures and units are painted one after another, each inside
+/// the structure that encloses it, so a page whose root clips would
+/// otherwise open and close that one clip around every piece (seven times
+/// for an item with seven bound parts).
+struct OneClip<'a, C: Canvas + ?Sized> {
+    inner: &'a mut C,
+    /// The open layers: the rectangle each clips to, when it is such a clip.
+    open: Vec<Option<(Affine, kurbo::RoundedRect)>>,
+    /// A clip closed here and still open on the canvas.
+    closing: Option<(Affine, kurbo::RoundedRect)>,
+}
+
+impl<'a, C: Canvas + ?Sized> OneClip<'a, C> {
+    fn over(inner: &'a mut C) -> Self {
+        Self {
+            inner,
+            open: Vec::new(),
+            closing: None,
+        }
+    }
+
+    /// Close on the canvas what was closed here.
+    fn settle(&mut self) {
+        if self.closing.take().is_some() {
+            self.inner.pop();
+        }
+    }
+
+    /// The canvas itself, for the host to draw a slot on: nothing of the
+    /// theme's left open around it.
+    fn host(&mut self) -> &mut C {
+        self.settle();
+        self.inner
+    }
+}
+
+impl<C: Canvas + ?Sized> Canvas for OneClip<'_, C> {
+    fn fill(
+        &mut self,
+        transform: Affine,
+        rule: peniko::Fill,
+        brush: &peniko::Brush,
+        brush_transform: Option<Affine>,
+        shape: &kurbo::BezPath,
+    ) {
+        self.settle();
+        self.inner
+            .fill(transform, rule, brush, brush_transform, shape);
+    }
+
+    fn stroke(
+        &mut self,
+        transform: Affine,
+        style: &kurbo::Stroke,
+        brush: &peniko::Brush,
+        shape: &kurbo::BezPath,
+    ) {
+        self.settle();
+        self.inner.stroke(transform, style, brush, shape);
+    }
+
+    fn push_clip(&mut self, transform: Affine, shape: &kurbo::BezPath) {
+        self.settle();
+        self.open.push(None);
+        self.inner.push_clip(transform, shape);
+    }
+
+    fn push_opacity(&mut self, transform: Affine, alpha: f32, shape: &kurbo::BezPath) {
+        self.settle();
+        self.open.push(None);
+        self.inner.push_opacity(transform, alpha, shape);
+    }
+
+    fn pop(&mut self) {
+        self.settle();
+        match self.open.pop() {
+            Some(Some(clip)) => self.closing = Some(clip),
+            _ => self.inner.pop(),
+        }
+    }
+
+    fn fill_rounded(
+        &mut self,
+        transform: Affine,
+        brush: &peniko::Brush,
+        brush_transform: Option<Affine>,
+        rect: &kurbo::RoundedRect,
+    ) {
+        self.settle();
+        self.inner
+            .fill_rounded(transform, brush, brush_transform, rect);
+    }
+
+    fn stroke_rounded(
+        &mut self,
+        transform: Affine,
+        style: &kurbo::Stroke,
+        brush: &peniko::Brush,
+        rect: &kurbo::RoundedRect,
+    ) {
+        self.settle();
+        self.inner.stroke_rounded(transform, style, brush, rect);
+    }
+
+    fn push_clip_rounded(&mut self, transform: Affine, rect: &kurbo::RoundedRect) {
+        let clip = (transform, *rect);
+        if self.closing == Some(clip) {
+            // The clip just closed, opened again: it never closed.
+            self.closing = None;
+        } else {
+            self.settle();
+            self.inner.push_clip_rounded(transform, rect);
+        }
+        self.open.push(Some(clip));
+    }
+
+    fn handles_text(&self) -> bool {
+        self.inner.handles_text()
+    }
+
+    fn text(&mut self, transform: Affine, run: &crate::render::canvas::TextRun) -> bool {
+        self.settle();
+        self.inner.text(transform, run)
+    }
+
+    fn text_with_fallback(
+        &mut self,
+        transform: Affine,
+        run: &crate::render::canvas::TextRun,
+        fallback: &crate::render::canvas::Recording,
+        fallback_at: Affine,
+    ) {
+        self.settle();
+        self.inner
+            .text_with_fallback(transform, run, fallback, fallback_at);
+    }
+}
+
 /// A host slot (a node named `%name`) for one instance: where the theme
 /// put it, and what the theme says about filling it.
 ///
@@ -171,23 +312,25 @@ impl Theme {
         let Some((r, plan)) = self.plan(role, size, fields) else {
             return false;
         };
-        for seg in &plan.record {
+        let mut canvas = OneClip::over(canvas);
+        for (k, seg) in plan.record.iter().enumerate() {
             match seg {
-                Seg::Picture(rec) => rec.replay(canvas, at),
-                Seg::Unit(unit) => self.paint_unit(
+                Seg::Picture(rec) => rec.replay(&mut canvas, at),
+                Seg::Unit(unit) => self.paint_recorded(
                     &Instance {
                         role: r,
                         plan: &plan,
                         size,
                         fields,
                     },
-                    unit,
-                    canvas,
+                    (k, unit),
+                    &mut canvas,
                     at,
                 ),
                 Seg::Slot(_) => {}
             }
         }
+        canvas.settle();
         true
     }
 
@@ -209,29 +352,31 @@ impl Theme {
         let Some((r, plan)) = self.plan(role, size, fields) else {
             return false;
         };
-        for seg in &plan.record {
+        let mut canvas = OneClip::over(canvas);
+        for (k, seg) in plan.record.iter().enumerate() {
             match seg {
-                Seg::Picture(rec) => rec.replay(canvas, at),
-                Seg::Unit(unit) => self.paint_unit(
+                Seg::Picture(rec) => rec.replay(&mut canvas, at),
+                Seg::Unit(unit) => self.paint_recorded(
                     &Instance {
                         role: r,
                         plan: &plan,
                         size,
                         fields,
                     },
-                    unit,
-                    canvas,
+                    (k, unit),
+                    &mut canvas,
                     at,
                 ),
                 Seg::Slot(k) => {
                     if let Some(t) = plan.slots.get(*k)
                         && let Some(at) = placed(r, &plan, t, size, fields)
                     {
-                        host(canvas, &t.name, at);
+                        host(canvas.host(), &t.name, at);
                     }
                 }
             }
         }
+        canvas.settle();
         true
     }
 
@@ -249,29 +394,31 @@ impl Theme {
         let Some((r, plan)) = self.plan(role, size, fields) else {
             return false;
         };
-        for seg in &plan.record {
+        let mut canvas = OneClip::over(canvas);
+        for (k, seg) in plan.record.iter().enumerate() {
             match seg {
-                Seg::Picture(rec) => rec.replay(canvas, at),
-                Seg::Unit(unit) => self.paint_unit(
+                Seg::Picture(rec) => rec.replay(&mut canvas, at),
+                Seg::Unit(unit) => self.paint_recorded(
                     &Instance {
                         role: r,
                         plan: &plan,
                         size,
                         fields,
                     },
-                    unit,
-                    canvas,
+                    (k, unit),
+                    &mut canvas,
                     at,
                 ),
                 Seg::Slot(k) => {
                     if let Some(t) = plan.slots.get(*k)
                         && let Some(slot) = slot_of(r, &plan, t, size, fields)
                     {
-                        host(canvas, &slot);
+                        host(canvas.host(), &slot);
                     }
                 }
             }
         }
+        canvas.settle();
         true
     }
 
@@ -369,13 +516,19 @@ impl Theme {
             .unwrap_or_default()
     }
 
-    fn paint_unit(
-        &self,
-        instance: &Instance<'_>,
-        unit: &Unit,
-        canvas: &mut dyn Canvas,
-        at: Affine,
-    ) {
+    /// Whether a record unit's commands are kept by the values its
+    /// bindings came to, and replayed for the next instance with the same
+    /// values (on by default). Off, every unit is painted from its
+    /// primitives each time, as the live pass always is: the same
+    /// picture, for a host that would rather not hold the memory, and for
+    /// measuring one against the other.
+    pub fn keep_pictures(&self, keep: bool) {
+        self.keep.store(keep, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    /// Where a unit is painted for this instance (the offset its ancestors'
+    /// bindings give it), or `None` when it is hidden.
+    fn shown(instance: &Instance<'_>, unit: &Unit) -> Option<kurbo::Vec2> {
         let Instance {
             role: r,
             plan,
@@ -396,13 +549,109 @@ impl Theme {
                 .truthy()
                 == Some(false)
             {
-                return;
+                return None;
             }
         }
         // Hidden or moved by an ancestor.
-        let Some(outer) = moved(r, plan, &unit.outer, size, fields) else {
+        moved(r, plan, &unit.outer, size, fields)
+    }
+
+    fn paint_unit(
+        &self,
+        instance: &Instance<'_>,
+        unit: &Unit,
+        canvas: &mut dyn Canvas,
+        at: Affine,
+    ) {
+        if let Some(outer) = Self::shown(instance, unit) {
+            self.paint_shown(instance, unit, canvas, at * Affine::translate(outer));
+        }
+    }
+
+    /// A record unit (`plan.record[k]`): what it painted the last time its
+    /// bindings came to these values, replayed; painted and kept
+    /// otherwise.
+    fn paint_recorded(
+        &self,
+        instance: &Instance<'_>,
+        (k, unit): (usize, &Unit),
+        canvas: &mut dyn Canvas,
+        at: Affine,
+    ) {
+        thread_local! {
+            /// The values being looked up: one buffer, not one a unit.
+            static VALUES: std::cell::RefCell<Vec<Value>> = const { std::cell::RefCell::new(Vec::new()) };
+        }
+        let Instance {
+            role: r,
+            plan,
+            size,
+            fields,
+        } = *instance;
+        let Some(outer) = Self::shown(instance, unit) else {
             return;
         };
+        let at = at * Affine::translate(outer);
+        let kept = plan
+            .painted
+            .get(k)
+            .filter(|_| self.keep.load(std::sync::atomic::Ordering::Relaxed));
+        let Some(kept) = kept else {
+            self.paint_shown(instance, unit, canvas, at);
+            return;
+        };
+        // Everything the commands depend on besides the layout: the values
+        // of the unit's own bindings and of the scales above it.
+        let mut values = VALUES.with_borrow_mut(std::mem::take);
+        values.clear();
+        values.extend(unit.inner.iter().chain(&unit.scalers).map(|&i| {
+            let b = &r.binds[i];
+            let parent = plan.parents.get(&b.node).copied().unwrap_or(size);
+            b.expr.eval(&InstanceScope {
+                size,
+                parent,
+                fields,
+            })
+        }));
+        let hash = crate::theme::runtime::plan::hash_of(&values);
+        let lock = || {
+            kept.lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+        };
+        let mut pictures = lock();
+        if pictures.on() {
+            let found = pictures.get(hash, &values);
+            drop(pictures);
+            let rec = found.unwrap_or_else(|| {
+                let mut rec = crate::render::canvas::Recording::new();
+                self.paint_shown(instance, unit, &mut rec, Affine::IDENTITY);
+                let rec = Arc::new(rec);
+                lock().put(hash, &values, rec.clone());
+                rec
+            });
+            rec.replay(canvas, at);
+        } else {
+            drop(pictures);
+            self.paint_shown(instance, unit, canvas, at);
+        }
+        VALUES.with_borrow_mut(|v| *v = values);
+    }
+
+    /// Paint a shown unit under `root` (canvas ← instance space, the
+    /// unit's own offset included).
+    fn paint_shown(
+        &self,
+        instance: &Instance<'_>,
+        unit: &Unit,
+        canvas: &mut dyn Canvas,
+        root: Affine,
+    ) {
+        let Instance {
+            role: r,
+            plan,
+            size,
+            fields,
+        } = *instance;
 
         let mut prims = unit.prims.clone();
         let mut hidden: Vec<(u32, u32)> = Vec::new();
@@ -547,13 +796,7 @@ impl Theme {
             let i = plan.order.get(&id).map_or(0, |s| s.0);
             !hidden.iter().any(|(s, e)| *s <= i && i < *e)
         };
-        paint_filtered(
-            canvas,
-            &prims,
-            at * Affine::translate(outer),
-            &self.font,
-            &keep,
-        );
+        paint_filtered(canvas, &prims, root, &self.font, &keep);
     }
 }
 

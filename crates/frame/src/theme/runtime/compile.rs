@@ -164,6 +164,9 @@ pub struct Theme {
     pub(crate) font: Font,
     pub(crate) roles: HashMap<String, Role>,
     pub(crate) tokens: BTreeMap<String, Value>,
+    /// Whether record units' pictures are kept and replayed
+    /// ([`Theme::keep_pictures`]).
+    pub(crate) keep: std::sync::atomic::AtomicBool,
 }
 
 impl fmt::Debug for Theme {
@@ -307,6 +310,7 @@ impl Theme {
             font,
             roles,
             tokens,
+            keep: std::sync::atomic::AtomicBool::new(true),
         })
     }
 

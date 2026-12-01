@@ -97,10 +97,70 @@ Authoring (named values, repetition, hug and measured text, declared slots
 and regions, checks with file and line) is ranked by what the first host
 asked for, not by these figures: see the report on #42.
 
+## After fix 1: a record unit's picture kept by its values
+
+`Theme::record` keeps what each record unit painted, by the values its
+bindings came to, and replays it for the next instance (or the next record
+of the same one) whose bindings come to the same values. A unit that fills
+its 1,024 pictures with more misses than hits sits out the next 8,192
+paints and is painted directly, as before. `Theme::keep_pictures(false)`
+turns it off. The live pass is untouched. Same machine, same load, same
+day; `tests/theme_pictures.rs` holds the kept picture to the fresh one,
+command for command.
+
+| What | Before | After | |
+|---|---:|---:|---:|
+| Record one `tcp.row` again (one changed field) | 56 µs, 1,042 allocations | 7.0 µs, 66 | 8× |
+| Record one `arr.item` again | 17 µs, 262 | 4.5 µs, 71 | 3.8× |
+| Record the mixer: 64 strips | 2.16 ms, 634 a strip | 0.28 ms, 33 | 7.7× |
+| Record the MIDI editor: 128 keys, 10,000 notes | 10.3 ms, 9.5 each | 5.3 ms, 3.0 | 2× |
+| Record the arrangement, 8 item names among 5,000 items | 122 ms, 263 each | 39 ms, 58 | 3.1× |
+| Record the arrangement, every item its own name | 122 ms, 263 each | 100 ms, 212 | 1.2× |
+| Reload or mode switch (new theme, nothing kept yet) | 123 ms | 126 ms | none |
+
+What is left, in order:
+
+1. **Text that does not repeat.** The two arrangement rows differ only in
+   the items' names: a name drawn once costs about 12 µs and 150
+   allocations (shaping, and the outlines built as the fallback for a
+   canvas that does not draw text, whether or not the canvas does). 5,000
+   names are 60 of the 100 ms.
+2. **A new theme starts with nothing kept**, so a reload or a mode switch
+   still pays the full record: fix 3 in the table above.
+3. A hit still replays every command into the host's canvas (a `Recording`
+   clones each path): 58 allocations an instance. A host that could take a
+   shared fragment under a transform would pay none (#51).
+
+The record bound in `just bench --check` is now 212 allocations an
+instance.
+
+## After rectangles as rectangles, and a page's clip opened once
+
+`Canvas` has `fill_rounded`, `stroke_rounded` and `push_clip_rounded`
+(each the path by default, so a canvas written before them draws what it
+drew), a `Recording` keeps a rectangle as one (no path allocated for it),
+and a record pass leaves a clip open when it is closed and at once opened
+again the same. Asked for by the first host, whose canvas writes SVG: an
+item page went out with seven identical clips and every rounded rectangle
+as four cubic segments.
+
+| What | Before | After |
+|---|---:|---:|
+| The arrangement's recording | 102,005 commands | 35,735 |
+| Record the arrangement, 8 item names | 39 ms, 58 allocations each | 29 ms, 48 |
+| Record the arrangement, every item its own name | 100 ms, 212 | 98 ms, 198 |
+| Record the mixer: 64 strips | 0.28 ms, 33 a strip | 0.28 ms, 23 |
+| Live pass, the mixer: 64 strips | 0.15 ms, 23 a strip | 0.07 ms, 11 |
+| Record the MIDI editor: 128 keys, 10,000 notes | 5.3 ms, 3.0 each | 4.5 ms, 2.0 |
+
+The bounds are now 11 allocations a strip's live pass and 199 an
+arrangement instance's record.
+
 ## Bounds
 
-`just bench --check` fails when a strip's live pass allocates more than 23
-times or an arrangement instance's record more than 263 times: exact
+`just bench --check` fails when a strip's live pass allocates more than 11
+times (23 at the baseline) or an arrangement instance's record more than 199
+times (263 at the baseline): exact
 counts, so they hold on a busy machine. Lower them in the change that earns
 it. It is not in CI yet (a release build of the example on the hosted
 runner): say so in a PR that claims a figure, with the table before and
