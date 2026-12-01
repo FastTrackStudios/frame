@@ -41,6 +41,120 @@ pub(crate) struct Plan {
     pub(crate) targets: Vec<Target>,
     /// The host's slots (nodes named `%name`), in paint order.
     pub(crate) slots: Vec<Target>,
+    /// What each record unit painted, by the values its bindings came to
+    /// (one per [`Plan::record`] segment).
+    pub(crate) painted: Vec<std::sync::Mutex<Painted>>,
+}
+
+/// How many pictures one unit keeps. A unit that fills this with more
+/// misses than hits is one whose values are not repeating (a name drawn
+/// once per item): it is painted directly for the next [`PAINTED_REST`]
+/// paints, then tried again.
+const PAINTED_CAP: usize = 1024;
+
+/// How many paints a unit whose values were not repeating sits out.
+const PAINTED_REST: u32 = 8 * PAINTED_CAP as u32;
+
+/// One record unit's pictures: the commands it painted for each set of
+/// values its bindings evaluated to, at the origin. Two instances whose
+/// bindings come to the same values (the same colour, the same state)
+/// paint the same commands, so the second replays the first's.
+#[derive(Default)]
+pub(crate) struct Painted {
+    by_hash: HashMap<u64, Vec<(Box<[crate::theme::expr::Value]>, std::sync::Arc<Recording>)>>,
+    len: usize,
+    hits: u64,
+    misses: u64,
+    /// Its values were not repeating: not kept for this many more paints.
+    rest: u32,
+}
+
+impl Painted {
+    /// Whether this paint looks its picture up (and keeps it): not while
+    /// the unit sits out.
+    pub(crate) const fn on(&mut self) -> bool {
+        if self.rest > 0 {
+            self.rest -= 1;
+            return false;
+        }
+        true
+    }
+
+    /// The picture painted for exactly `values`.
+    pub(crate) fn get(
+        &mut self,
+        hash: u64,
+        values: &[crate::theme::expr::Value],
+    ) -> Option<std::sync::Arc<Recording>> {
+        let found = self
+            .by_hash
+            .get(&hash)
+            .and_then(|bucket| bucket.iter().find(|(k, _)| same(k, values)))
+            .map(|(_, rec)| rec.clone());
+        if found.is_some() {
+            self.hits += 1;
+        } else {
+            self.misses += 1;
+        }
+        found
+    }
+
+    /// Keep `rec` as what `values` paint.
+    pub(crate) fn put(
+        &mut self,
+        hash: u64,
+        values: &[crate::theme::expr::Value],
+        rec: std::sync::Arc<Recording>,
+    ) {
+        if self.len >= PAINTED_CAP {
+            let cold = self.hits < self.misses;
+            self.by_hash.clear();
+            (self.len, self.hits, self.misses) = (0, 0, 0);
+            if cold {
+                self.rest = PAINTED_REST;
+                return;
+            }
+        }
+        self.by_hash
+            .entry(hash)
+            .or_default()
+            .push((values.into(), rec));
+        self.len += 1;
+    }
+}
+
+/// Bit for bit: `0.0` and `-0.0` paint differently through a division, and
+/// a NaN is the same NaN.
+fn same(a: &[crate::theme::expr::Value], b: &[crate::theme::expr::Value]) -> bool {
+    use crate::theme::expr::Value;
+    a.len() == b.len()
+        && a.iter().zip(b).all(|(a, b)| match (a, b) {
+            (Value::Missing, Value::Missing) => true,
+            (Value::Num(x), Value::Num(y)) => x.to_bits() == y.to_bits(),
+            (Value::Bool(x), Value::Bool(y)) => x == y,
+            (Value::Color(x), Value::Color(y)) => {
+                [x.r, x.g, x.b, x.a].map(f32::to_bits) == [y.r, y.g, y.b, y.a].map(f32::to_bits)
+            }
+            (Value::Text(x), Value::Text(y)) => x == y,
+            _ => false,
+        })
+}
+
+/// A hash of `values` that agrees with [`same`].
+pub(crate) fn hash_of(values: &[crate::theme::expr::Value]) -> u64 {
+    use crate::theme::expr::Value;
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    for v in values {
+        match v {
+            Value::Missing => 0u8.hash(&mut h),
+            Value::Num(n) => (1u8, n.to_bits()).hash(&mut h),
+            Value::Bool(b) => (2u8, b).hash(&mut h),
+            Value::Color(c) => (3u8, [c.r, c.g, c.b, c.a].map(f32::to_bits)).hash(&mut h),
+            Value::Text(t) => (4u8, t).hash(&mut h),
+        }
+    }
+    h.finish()
 }
 
 pub(crate) enum Seg {
@@ -385,6 +499,7 @@ impl Plan {
             record.push(Seg::Slot(k));
         }
 
+        let painted = record.iter().map(|_| Default::default()).collect();
         Plan {
             order,
             parents,
@@ -393,6 +508,7 @@ impl Plan {
             live,
             targets,
             slots,
+            painted,
         }
     }
 }

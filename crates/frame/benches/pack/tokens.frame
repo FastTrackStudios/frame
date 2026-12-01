@@ -1,0 +1,19 @@
+<Document>
+  <Variables modes="dark light">
+    <Var name="ground" dark="#18181b" light="#f4f4f5" />
+    <Var name="ground.deep" dark="#0a0a0c" light="#e4e4e7" />
+    <Var name="rule" dark="#27272a" light="#d4d4d8" />
+    <Var name="text" dark="#e4e4e7" light="#18181b" />
+    <Var name="text.dim" dark="#a1a1aa" light="#52525b" />
+    <Var name="control" dark="#3f3f46" light="#d4d4d8" />
+    <Var name="accent" value="#38bdf8" />
+    <Var name="mute" value="#ef4444" />
+    <Var name="solo" value="#eab308" />
+    <Var name="rec" value="#ef4444" />
+    <Var name="meter" value="#22c55e" />
+    <Var name="meter.hot" value="mix($meter, #ff3b30, 0.7)" />
+    <Var name="item.wave" dark="#0b0b0d" light="#27272a" />
+    <Var name="key.white" value="#f4f4f5" />
+    <Var name="key.black" value="#18181b" />
+  </Variables>
+</Document>

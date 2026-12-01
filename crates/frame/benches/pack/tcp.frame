@@ -1,0 +1,34 @@
+<Document>
+  <Page name="tcp.row">
+    <Frame name="Row" w=343 h=70>
+      <Rectangle name="Tint" w=343 h=70 bind:w="w" bind:h="h" bind:fill="mix($ground, track.color, 0.18)" />
+      <Rectangle name="Gutter" x=296 w=47 h=70 bind:h="h" bind:fill="$ground.deep" />
+      <Frame name="Body" w=343 h=70 bind:w="w" bind:h="h" bind:visible="h >= 11">
+        <Rectangle name="Column" w=20 h=70 bind:w="row.indent + 20" bind:h="h" bind:fill="$ground.deep" />
+        <Frame name="%steps" w=343 h=70 bind:w="w" bind:h="h" />
+        <Rectangle name="Rail" w=20 h=70 bind:x="row.indent" bind:h="h" bind:fill="track.color" />
+        <Rectangle name="Rule" x=20 w=1 h=70 bind:x="row.indent + 20" bind:h="h" bind:fill="$rule" />
+        <Rectangle name="Edge" x=341 w=1 h=70 bind:x="w - 2" bind:h="h" bind:fill="$rule" />
+        <Vector name="Fold" w=14 h=12 geometry="M0,1 L5,1 L6.5,2.5 L13,2.5 L13,11 L0,11 Z" bind:x="row.indent + 3" bind:y="3 * clamp(h / 24, 0.4, 1)" bind:visible="track.folder" bind:fill="ink(track.color)" />
+        <Text name="Number" w=20 h=15 size=11 text-align="center" bind:x="row.indent" bind:y="(h >= 58 ? 6 : clamp((h - (h >= 58 ? 24 : min(24, max(h - 2, 1)))) / 2, 1, 6)) + (h >= 58 ? 24 : min(24, max(h - 2, 1))) / 2 - 7" bind:text="row.number" bind:fill="ink(track.color)" bind:visible="!track.folder">1</Text>
+        <Frame name="%icon" w=16 h=16 bind:x="row.indent + 38" bind:y="(h >= 58 ? 6 : clamp((h - (h >= 58 ? 24 : min(24, max(h - 2, 1)))) / 2, 1, 6)) + ((h >= 58 ? 24 : min(24, max(h - 2, 1))) - 16) / 2" bind:visible="(h >= 58 ? 24 : min(24, max(h - 2, 1))) >= 20" />
+        <Text name="Name" w=97 h=15 size=11 bind:x="57 + row.indent" bind:y="(h >= 58 ? 6 : clamp((h - (h >= 58 ? 24 : min(24, max(h - 2, 1)))) / 2, 1, 6)) + (h >= 58 ? 24 : min(24, max(h - 2, 1))) / 2 - 7" bind:text="track.name" bind:fill="track.selected ? $text : $text.dim">Track</Text>
+        <Instance name="Mute" of="button" w=21 h=20 bind:x="298" bind:y="(h >= 58 ? 6 : clamp((h - (h >= 58 ? 24 : min(24, max(h - 2, 1)))) / 2, 1, 6)) + ((h >= 58 ? 24 : min(24, max(h - 2, 1))) - min((h >= 58 ? 24 : min(24, max(h - 2, 1))), 20)) / 2" bind:scale-y="min((h >= 58 ? 24 : min(24, max(h - 2, 1))), 20) / 20" arg:on="track.mute" arg:lit="$mute" arg:label="\"M\"" />
+        <Instance name="Solo" of="button" w=21 h=20 bind:x="320" bind:y="(h >= 58 ? 6 : clamp((h - (h >= 58 ? 24 : min(24, max(h - 2, 1)))) / 2, 1, 6)) + ((h >= 58 ? 24 : min(24, max(h - 2, 1))) - min((h >= 58 ? 24 : min(24, max(h - 2, 1))), 20)) / 2" bind:scale-y="min((h >= 58 ? 24 : min(24, max(h - 2, 1))), 20) / 20" arg:on="track.solo" arg:lit="$solo" arg:label="\"S\"" />
+        <Instance name="Arm" of="button" w=21 h=20 bind:x="36 + row.indent" bind:y="(h >= 58 ? 6 : clamp((h - (h >= 58 ? 24 : min(24, max(h - 2, 1)))) / 2, 1, 6)) + ((h >= 58 ? 24 : min(24, max(h - 2, 1))) - 20) / 2" bind:visible="(h >= 58 ? 24 : min(24, max(h - 2, 1))) >= 20 && ui.recording" arg:on="track.armed" arg:lit="$rec" arg:label="\"R\"" />
+        <Instance name="FX" of="chip" w=36 h=22 bind:x="248" bind:y="(h >= 58 ? 6 : clamp((h - (h >= 58 ? 24 : min(24, max(h - 2, 1)))) / 2, 1, 6))" bind:visible="(h >= 58 ? 24 : min(24, max(h - 2, 1))) >= 20" arg:count="track.fx" />
+        <Instance name="Volume" of="knob" w=24 h=24 bind:x="169 - 12 * min((h >= 58 ? 24 : min(24, max(h - 2, 1))) / 22, 1)" bind:y="(h >= 58 ? 6 : clamp((h - (h >= 58 ? 24 : min(24, max(h - 2, 1)))) / 2, 1, 6))" bind:scale="min((h >= 58 ? 24 : min(24, max(h - 2, 1))) / 22, 1)" bind:visible="(h >= 58 ? 24 : min(24, max(h - 2, 1))) >= 20" arg:value="track.volume" />
+        <Instance name="Pan" of="knob" w=24 h=24 bind:x="196" bind:y="(h >= 58 ? 6 : clamp((h - (h >= 58 ? 24 : min(24, max(h - 2, 1)))) / 2, 1, 6))" bind:scale="min((h >= 58 ? 24 : min(24, max(h - 2, 1))) / 25, 1)" bind:visible="(h >= 58 ? 24 : min(24, max(h - 2, 1))) >= 20" arg:value="track.pan" />
+        <Rectangle name="Name hover" w=97 h=1 bind:x="58 + row.indent" bind:y="(h >= 58 ? 6 : clamp((h - (h >= 58 ? 24 : min(24, max(h - 2, 1)))) / 2, 1, 6)) + (h >= 58 ? 24 : min(24, max(h - 2, 1))) - 1" bind:fill="$accent" bind:visible="ui.hover == \"name\"" />
+        <Frame name="@name" w=10 h=10 bind:x="58 + row.indent" bind:y="(h >= 58 ? 6 : clamp((h - (h >= 58 ? 24 : min(24, max(h - 2, 1)))) / 2, 1, 6))" bind:w="max(155 - (58 + row.indent), 0)" bind:h="(h >= 58 ? 24 : min(24, max(h - 2, 1)))" />
+        <Frame name="@folder" w=10 h=10 bind:x="row.indent" bind:y="0" bind:w="20" bind:h="h" />
+        <Frame name="@fx" w=10 h=10 bind:x="248" bind:y="(h >= 58 ? 6 : clamp((h - (h >= 58 ? 24 : min(24, max(h - 2, 1)))) / 2, 1, 6))" bind:w="36" bind:h="(h >= 58 ? 24 : min(24, max(h - 2, 1)))" bind:visible="(h >= 58 ? 24 : min(24, max(h - 2, 1))) >= 20" />
+        <Frame name="@pan" w=10 h=10 bind:x="196" bind:y="(h >= 58 ? 6 : clamp((h - (h >= 58 ? 24 : min(24, max(h - 2, 1)))) / 2, 1, 6))" bind:w="24" bind:h="(h >= 58 ? 24 : min(24, max(h - 2, 1)))" bind:visible="(h >= 58 ? 24 : min(24, max(h - 2, 1))) >= 20" />
+        <Frame name="@volume" w=10 h=10 bind:x="169 - 12 * min((h >= 58 ? 24 : min(24, max(h - 2, 1))) / 22, 1)" bind:y="(h >= 58 ? 6 : clamp((h - (h >= 58 ? 24 : min(24, max(h - 2, 1)))) / 2, 1, 6))" bind:w="24 * min((h >= 58 ? 24 : min(24, max(h - 2, 1))) / 22, 1)" bind:h="(h >= 58 ? 24 : min(24, max(h - 2, 1)))" bind:visible="(h >= 58 ? 24 : min(24, max(h - 2, 1))) >= 20" />
+        <Frame name="@arm" w=10 h=10 bind:x="36 + row.indent" bind:y="(h >= 58 ? 6 : clamp((h - (h >= 58 ? 24 : min(24, max(h - 2, 1)))) / 2, 1, 6)) + ((h >= 58 ? 24 : min(24, max(h - 2, 1))) - 20) / 2" bind:w="20" bind:h="20" bind:visible="(h >= 58 ? 24 : min(24, max(h - 2, 1))) >= 20 && ui.recording" />
+        <Frame name="@solo" w=10 h=10 bind:x="320" bind:y="(h >= 58 ? 6 : clamp((h - (h >= 58 ? 24 : min(24, max(h - 2, 1)))) / 2, 1, 6)) + ((h >= 58 ? 24 : min(24, max(h - 2, 1))) - min((h >= 58 ? 24 : min(24, max(h - 2, 1))), 20)) / 2" bind:w="21" bind:h="min((h >= 58 ? 24 : min(24, max(h - 2, 1))), 20)" />
+        <Frame name="@mute" w=10 h=10 bind:x="298" bind:y="(h >= 58 ? 6 : clamp((h - (h >= 58 ? 24 : min(24, max(h - 2, 1)))) / 2, 1, 6)) + ((h >= 58 ? 24 : min(24, max(h - 2, 1))) - min((h >= 58 ? 24 : min(24, max(h - 2, 1))), 20)) / 2" bind:w="21" bind:h="min((h >= 58 ? 24 : min(24, max(h - 2, 1))), 20)" />
+      </Frame>
+    </Frame>
+  </Page>
+</Document>
