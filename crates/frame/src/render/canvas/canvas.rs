@@ -40,6 +40,10 @@ pub trait Canvas {
     /// [`Canvas::fill`] for a rectangle, square or rounded. A canvas with a
     /// rectangle of its own (a DOM host's `<rect>`, a scene that takes any
     /// shape) draws it as one; by default it is the path.
+    ///
+    /// The radii arrive already clamped to half the box's shorter side (a
+    /// radius of 3 on a box 5 tall is 2.5), so a host can write them out
+    /// as they are.
     fn fill_rounded(
         &mut self,
         transform: Affine,
