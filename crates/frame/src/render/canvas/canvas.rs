@@ -13,7 +13,7 @@
 //! host's scroll and zoom put the strip at — the same model session's mixer
 //! uses for everything else it draws.
 
-use kurbo::{Affine, BezPath, Rect, Shape, Stroke};
+use kurbo::{Affine, BezPath, Rect, RoundedRect, Shape, Stroke};
 use peniko::{Brush, Color, Fill};
 
 /// A 2-D painter. Coordinates are the embed's own logical px; `transform`
@@ -36,6 +36,41 @@ pub trait Canvas {
     /// clipped to `shape`.
     fn push_opacity(&mut self, transform: Affine, alpha: f32, shape: &BezPath);
     fn pop(&mut self);
+
+    /// [`Canvas::fill`] for a rectangle, square or rounded. A canvas with a
+    /// rectangle of its own (a DOM host's `<rect>`, a scene that takes any
+    /// shape) draws it as one; by default it is the path.
+    fn fill_rounded(
+        &mut self,
+        transform: Affine,
+        brush: &Brush,
+        brush_transform: Option<Affine>,
+        rect: &RoundedRect,
+    ) {
+        self.fill(
+            transform,
+            Fill::NonZero,
+            brush,
+            brush_transform,
+            &rect_path(rect),
+        );
+    }
+
+    /// [`Canvas::stroke`] for a rectangle, square or rounded.
+    fn stroke_rounded(
+        &mut self,
+        transform: Affine,
+        style: &Stroke,
+        brush: &Brush,
+        rect: &RoundedRect,
+    ) {
+        self.stroke(transform, style, brush, &rect_path(rect));
+    }
+
+    /// [`Canvas::push_clip`] to a rectangle, square or rounded.
+    fn push_clip_rounded(&mut self, transform: Affine, rect: &RoundedRect) {
+        self.push_clip(transform, &rect_path(rect));
+    }
 
     /// Whether this canvas draws text itself ([`Canvas::text`]) — a host
     /// with its own fonts and shaping, so text in a theme looks like the
@@ -65,6 +100,22 @@ pub trait Canvas {
         if !self.text(transform, run) {
             fallback.replay(self, fallback_at);
         }
+    }
+}
+
+/// The flattening tolerance a rectangle's path is made with.
+pub const RECT_TOLERANCE: f64 = 0.05;
+
+/// A rectangle as a path: four lines when its corners are square (where a
+/// rounded rectangle's path would carry four curves of no length), the
+/// rounded outline otherwise.
+#[must_use]
+pub fn rect_path(rect: &RoundedRect) -> BezPath {
+    let r = rect.radii();
+    if r.top_left <= 0.0 && r.top_right <= 0.0 && r.bottom_right <= 0.0 && r.bottom_left <= 0.0 {
+        rect.rect().to_path(RECT_TOLERANCE)
+    } else {
+        rect.to_path(RECT_TOLERANCE)
     }
 }
 
@@ -148,6 +199,25 @@ pub enum Cmd {
         shape: BezPath,
     },
     Pop,
+    /// [`Canvas::fill_rounded`].
+    FillRect {
+        transform: Affine,
+        brush: Brush,
+        brush_transform: Option<Affine>,
+        rect: RoundedRect,
+    },
+    /// [`Canvas::stroke_rounded`].
+    StrokeRect {
+        transform: Affine,
+        style: Stroke,
+        brush: Brush,
+        rect: RoundedRect,
+    },
+    /// [`Canvas::push_clip_rounded`].
+    PushClipRect {
+        transform: Affine,
+        rect: RoundedRect,
+    },
     /// A line of text, and its outlines for a canvas that does not draw
     /// text.
     Text {
@@ -211,6 +281,21 @@ impl Recording {
                     shape,
                 } => canvas.push_opacity(transform * *t, *alpha, shape),
                 Cmd::Pop => canvas.pop(),
+                Cmd::FillRect {
+                    transform: t,
+                    brush,
+                    brush_transform,
+                    rect,
+                } => canvas.fill_rounded(transform * *t, brush, *brush_transform, rect),
+                Cmd::StrokeRect {
+                    transform: t,
+                    style,
+                    brush,
+                    rect,
+                } => canvas.stroke_rounded(transform * *t, style, brush, rect),
+                Cmd::PushClipRect { transform: t, rect } => {
+                    canvas.push_clip_rounded(transform * *t, rect);
+                }
                 Cmd::Text {
                     transform: t,
                     run,
@@ -243,6 +328,17 @@ impl Recording {
                             .inflate(style.width / 2.0, style.width / 2.0),
                     ),
                 ),
+                Cmd::FillRect {
+                    transform, rect, ..
+                } => Some(transform.transform_rect_bbox(rect.rect())),
+                Cmd::StrokeRect {
+                    transform,
+                    style,
+                    rect,
+                    ..
+                } => Some(transform.transform_rect_bbox(
+                    rect.rect().inflate(style.width / 2.0, style.width / 2.0),
+                )),
                 Cmd::Text { fallback, .. } => fallback.bounds(),
                 _ => None,
             })
@@ -294,6 +390,43 @@ impl Canvas for Recording {
 
     fn pop(&mut self) {
         self.cmds.push(Cmd::Pop);
+    }
+
+    fn fill_rounded(
+        &mut self,
+        transform: Affine,
+        brush: &Brush,
+        brush_transform: Option<Affine>,
+        rect: &RoundedRect,
+    ) {
+        self.cmds.push(Cmd::FillRect {
+            transform,
+            brush: brush.clone(),
+            brush_transform,
+            rect: *rect,
+        });
+    }
+
+    fn stroke_rounded(
+        &mut self,
+        transform: Affine,
+        style: &Stroke,
+        brush: &Brush,
+        rect: &RoundedRect,
+    ) {
+        self.cmds.push(Cmd::StrokeRect {
+            transform,
+            style: style.clone(),
+            brush: brush.clone(),
+            rect: *rect,
+        });
+    }
+
+    fn push_clip_rounded(&mut self, transform: Affine, rect: &RoundedRect) {
+        self.cmds.push(Cmd::PushClipRect {
+            transform,
+            rect: *rect,
+        });
     }
 
     fn text_with_fallback(
@@ -391,6 +524,33 @@ mod host_scene_impl {
         }
         fn pop(&mut self) {
             self.0.pop_layer();
+        }
+        fn fill_rounded(
+            &mut self,
+            transform: Affine,
+            brush: &Brush,
+            brush_transform: Option<Affine>,
+            rect: &kurbo::RoundedRect,
+        ) {
+            self.0.fill(
+                Fill::NonZero,
+                transform,
+                paint(brush),
+                brush_transform,
+                rect,
+            );
+        }
+        fn stroke_rounded(
+            &mut self,
+            transform: Affine,
+            style: &Stroke,
+            brush: &Brush,
+            rect: &kurbo::RoundedRect,
+        ) {
+            self.0.stroke(style, transform, paint(brush), None, rect);
+        }
+        fn push_clip_rounded(&mut self, transform: Affine, rect: &kurbo::RoundedRect) {
+            self.0.push_clip_layer(Fill::NonZero, transform, rect);
         }
     }
 }

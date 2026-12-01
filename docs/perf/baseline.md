@@ -134,11 +134,33 @@ What is left, in order:
 The record bound in `just bench --check` is now 212 allocations an
 instance.
 
+## After rectangles as rectangles, and a page's clip opened once
+
+`Canvas` has `fill_rounded`, `stroke_rounded` and `push_clip_rounded`
+(each the path by default, so a canvas written before them draws what it
+drew), a `Recording` keeps a rectangle as one (no path allocated for it),
+and a record pass leaves a clip open when it is closed and at once opened
+again the same. Asked for by the first host, whose canvas writes SVG: an
+item page went out with seven identical clips and every rounded rectangle
+as four cubic segments.
+
+| What | Before | After |
+|---|---:|---:|
+| The arrangement's recording | 102,005 commands | 35,735 |
+| Record the arrangement, 8 item names | 39 ms, 58 allocations each | 29 ms, 48 |
+| Record the arrangement, every item its own name | 100 ms, 212 | 98 ms, 198 |
+| Record the mixer: 64 strips | 0.28 ms, 33 a strip | 0.28 ms, 23 |
+| Live pass, the mixer: 64 strips | 0.15 ms, 23 a strip | 0.07 ms, 11 |
+| Record the MIDI editor: 128 keys, 10,000 notes | 5.3 ms, 3.0 each | 4.5 ms, 2.0 |
+
+The bounds are now 11 allocations a strip's live pass and 199 an
+arrangement instance's record.
+
 ## Bounds
 
-`just bench --check` fails when a strip's live pass allocates more than 23
-times or an arrangement instance's record more than 212 times (263 at the
-baseline): exact
+`just bench --check` fails when a strip's live pass allocates more than 11
+times (23 at the baseline) or an arrangement instance's record more than 199
+times (263 at the baseline): exact
 counts, so they hold on a busy machine. Lower them in the change that earns
 it. It is not in CI yet (a release build of the example on the hosted
 runner): say so in a PR that claims a figure, with the table before and

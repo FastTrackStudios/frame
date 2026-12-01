@@ -64,9 +64,9 @@ pub fn paint_filtered(
                 corner_radii,
                 ..
             } => {
-                canvas.push_clip(
+                canvas.push_clip_rounded(
                     t,
-                    &rounded(Rect::new(*x, *y, x + width, y + height), corner_radii).to_path(0.05),
+                    &rounded(Rect::new(*x, *y, x + width, y + height), corner_radii),
                 );
                 open.push(true);
             }
@@ -123,7 +123,7 @@ pub fn paint_filtered(
                     t
                 };
                 let rect = Rect::new(*x, *y, x + width, y + height);
-                let shape = rounded(rect, corner_radii).to_path(0.05);
+                let shape = Geo::Rect(rounded(rect, corner_radii));
                 glow(canvas, t, &shape, effects);
                 for (fill, _) in fills {
                     fill_paint(canvas, t, &shape, rect, fill);
@@ -142,7 +142,7 @@ pub fn paint_filtered(
                             StrokeAlign::Center => 0.0,
                         },
                     );
-                    stroke_shape(canvas, t, &rounded(r, &radii).to_path(0.05), rect, s);
+                    stroke_shape(canvas, t, &Geo::Rect(rounded(r, &radii)), rect, s);
                 }
             }
             PaintPrimitive::Path {
@@ -176,7 +176,7 @@ pub fn paint_filtered(
                     stroke_paths.iter().filter_map(|d| parsed(d)).collect();
                 let stroke = stroke.as_ref().filter(|s| s.width > 0.0);
                 for g in &fill_geo {
-                    glow(canvas, t, g, effects);
+                    glow(canvas, t, &Geo::Path(g), effects);
                 }
                 if !fills.is_empty() {
                     for g in &fill_geo {
@@ -190,14 +190,14 @@ pub fn paint_filtered(
                             continue;
                         }
                         for (fill, _) in fills {
-                            fill_paint(canvas, t, &area, box_rect, fill);
+                            fill_paint(canvas, t, &Geo::Path(&area), box_rect, fill);
                         }
                     }
                 }
                 if let Some(s) = stroke {
                     if stroke_geo.is_empty() {
                         for g in &fill_geo {
-                            stroke_shape(canvas, t, g, box_rect, s);
+                            stroke_shape(canvas, t, &Geo::Path(g), box_rect, s);
                         }
                     } else {
                         // Stroke geometry is the stroke's own outline.
@@ -206,12 +206,12 @@ pub fn paint_filtered(
                             .clone()
                             .unwrap_or_else(|| FillPaint::Solid(s.color.clone()));
                         for g in &stroke_geo {
-                            fill_paint(canvas, t, g, box_rect, &paint);
+                            fill_paint(canvas, t, &Geo::Path(g), box_rect, &paint);
                         }
                     }
                 }
                 if fill_geo.is_empty() && stroke_geo.is_empty() {
-                    let shape = box_rect.to_path(0.05);
+                    let shape = Geo::Rect(RoundedRect::from_rect(box_rect, 0.0));
                     for (fill, _) in fills {
                         fill_paint(canvas, t, &shape, box_rect, fill);
                     }
@@ -419,10 +419,53 @@ fn uv(t: Option<&AffineTransform2D>, u: f64, v: f64) -> (f64, f64) {
 
 /// Stroke `shape` with `s`: a solid stroke directly, a gradient one as its
 /// outline filled with the gradient laid across the node's box `b`.
+/// What a primitive draws: a path, or a rectangle a canvas may draw as one.
+enum Geo<'a> {
+    Path(&'a BezPath),
+    Rect(RoundedRect),
+}
+
+impl Geo<'_> {
+    fn path(&self) -> std::borrow::Cow<'_, BezPath> {
+        match self {
+            Geo::Path(p) => std::borrow::Cow::Borrowed(p),
+            Geo::Rect(r) => {
+                std::borrow::Cow::Owned(r.to_path(crate::render::canvas::canvas::RECT_TOLERANCE))
+            }
+        }
+    }
+
+    fn fill(
+        &self,
+        canvas: &mut (impl Canvas + ?Sized),
+        t: Affine,
+        brush: &Brush,
+        brush_transform: Option<Affine>,
+    ) {
+        match self {
+            Geo::Path(p) => canvas.fill(t, Fill::NonZero, brush, brush_transform, p),
+            Geo::Rect(r) => canvas.fill_rounded(t, brush, brush_transform, r),
+        }
+    }
+
+    fn stroke(
+        &self,
+        canvas: &mut (impl Canvas + ?Sized),
+        t: Affine,
+        style: &Stroke,
+        brush: &Brush,
+    ) {
+        match self {
+            Geo::Path(p) => canvas.stroke(t, style, brush, p),
+            Geo::Rect(r) => canvas.stroke_rounded(t, style, brush, r),
+        }
+    }
+}
+
 fn stroke_shape(
     canvas: &mut (impl Canvas + ?Sized),
     t: Affine,
-    shape: &BezPath,
+    shape: &Geo<'_>,
     b: Rect,
     s: &StrokeStyle,
 ) {
@@ -430,21 +473,21 @@ fn stroke_shape(
     match &s.gradient {
         Some(g) => {
             let outline = kurbo::stroke(
-                shape.elements().iter().copied(),
+                shape.path().elements().iter().copied(),
                 &style,
                 &kurbo::StrokeOpts::default(),
                 0.05,
             );
-            fill_paint(canvas, t, &outline, b, g);
+            fill_paint(canvas, t, &Geo::Path(&outline), b, g);
         }
-        None => canvas.stroke(t, &style, &Brush::Solid(color(&s.color)), shape),
+        None => shape.stroke(canvas, t, &style, &Brush::Solid(color(&s.color))),
     }
 }
 
 fn fill_paint(
     canvas: &mut (impl Canvas + ?Sized),
     t: Affine,
-    shape: &BezPath,
+    shape: &Geo<'_>,
     b: Rect,
     fill: &FillPaint,
 ) {
@@ -452,7 +495,7 @@ fn fill_paint(
     match fill {
         FillPaint::Solid(c) => {
             if c.a > 0.0 {
-                canvas.fill(t, Fill::NonZero, &Brush::Solid(color(c)), None, shape);
+                shape.fill(canvas, t, &Brush::Solid(color(c)), None);
             }
         }
         FillPaint::GradientLinear {
@@ -466,7 +509,7 @@ fn fill_paint(
                 Point::new(x + ex * w, y + ey * h),
             )
             .with_stops(stops(s).as_slice());
-            canvas.fill(t, Fill::NonZero, &Brush::Gradient(g), None, shape);
+            shape.fill(canvas, t, &Brush::Gradient(g), None);
         }
         FillPaint::GradientRadial {
             transform,
@@ -490,7 +533,7 @@ fn fill_paint(
                     Affine::translate(centre.to_vec2()) * Affine::scale((w.min(h) * 0.5).max(0.5))
                 }
             };
-            canvas.fill(t, Fill::NonZero, &Brush::Gradient(g), Some(bt), shape);
+            shape.fill(canvas, t, &Brush::Gradient(g), Some(bt));
         }
         FillPaint::GradientAngular {
             transform,
@@ -503,7 +546,7 @@ fn fill_paint(
                 std::f32::consts::TAU,
             )
             .with_stops(stops(s).as_slice());
-            canvas.fill(t, Fill::NonZero, &Brush::Gradient(g), None, shape);
+            shape.fill(canvas, t, &Brush::Gradient(g), None);
         }
         // Images, and gradients without stops: nothing an embed draws.
         _ => {}
@@ -511,7 +554,7 @@ fn fill_paint(
 }
 
 /// Light a shape gives off: a soft, wider copy of it under it.
-fn glow(canvas: &mut (impl Canvas + ?Sized), t: Affine, shape: &BezPath, effects: &[NodeEffect]) {
+fn glow(canvas: &mut (impl Canvas + ?Sized), t: Affine, shape: &Geo<'_>, effects: &[NodeEffect]) {
     for e in effects
         .iter()
         .filter(|e| matches!(e.kind, EffectKind::Glow) && e.color.a > 0.0)
@@ -525,7 +568,7 @@ fn glow(canvas: &mut (impl Canvas + ?Sized), t: Affine, shape: &BezPath, effects
             let style = Stroke::new(r * k * 2.0)
                 .with_caps(kurbo::Cap::Round)
                 .with_join(kurbo::Join::Round);
-            canvas.stroke(t, &style, &Brush::Solid(color(&c)), shape);
+            shape.stroke(canvas, t, &style, &Brush::Solid(color(&c)));
         }
     }
 }

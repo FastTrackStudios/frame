@@ -126,8 +126,20 @@ fn rounded(rec: &Recording) -> Recording {
                     r(t);
                 }
             }
+            Cmd::FillRect {
+                transform,
+                brush_transform,
+                ..
+            } => {
+                r(transform);
+                if let Some(t) = brush_transform {
+                    r(t);
+                }
+            }
             Cmd::Stroke { transform, .. }
+            | Cmd::StrokeRect { transform, .. }
             | Cmd::PushClip { transform, .. }
+            | Cmd::PushClipRect { transform, .. }
             | Cmd::PushOpacity { transform, .. } => r(transform),
             Cmd::Text {
                 transform,

@@ -111,6 +111,11 @@ path = "tests/theme_slots.rs"
 required-features = ["theme"]
 
 [[test]]
+name = "theme_canvas"
+path = "tests/theme_canvas.rs"
+required-features = ["theme"]
+
+[[test]]
 name = "theme_pictures"
 path = "tests/theme_pictures.rs"
 required-features = ["theme"]

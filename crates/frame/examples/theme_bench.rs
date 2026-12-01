@@ -533,6 +533,6 @@ fn main() {
 }
 
 /// The most a strip's live pass may allocate (the baseline, rounded up).
-const LIVE_ALLOCS_PER_STRIP: f64 = 23.0;
+const LIVE_ALLOCS_PER_STRIP: f64 = 11.0;
 /// The most an arrangement instance's record may allocate.
-const RECORD_ALLOCS_PER_INSTANCE: f64 = 212.0;
+const RECORD_ALLOCS_PER_INSTANCE: f64 = 199.0;
