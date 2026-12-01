@@ -116,6 +116,11 @@ path = "tests/theme_canvas.rs"
 required-features = ["theme"]
 
 [[test]]
+name = "theme_opacity"
+path = "tests/theme_opacity.rs"
+required-features = ["theme"]
+
+[[test]]
 name = "theme_pictures"
 path = "tests/theme_pictures.rs"
 required-features = ["theme"]
