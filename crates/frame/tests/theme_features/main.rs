@@ -5,5 +5,6 @@ mod batch;
 mod compat;
 mod drag;
 mod field;
+mod lets;
 mod list;
 mod text;

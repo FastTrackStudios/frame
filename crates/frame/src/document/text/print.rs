@@ -70,7 +70,7 @@ fn print_node(scene: &Scene, id: NodeId, depth: usize, out: &mut String) {
         .copied()
         .filter(|c| scene.nodes.contains_key(c))
         .collect();
-    let (attrs, body) = attributes(node, !children.is_empty());
+    let (attrs, body) = attributes(node, !children.is_empty() || !node.lets.is_empty());
 
     out.push_str(&indent);
     out.push('<');
@@ -98,10 +98,18 @@ fn print_node(scene: &Scene, id: NodeId, depth: usize, out: &mut String) {
         out.push_str("</");
         out.push_str(tag);
         out.push_str(">\n");
-    } else if children.is_empty() {
+    } else if children.is_empty() && node.lets.is_empty() {
         out.push_str(" />\n");
     } else {
         out.push_str(">\n");
+        for l in &node.lets {
+            out.push_str(&indent);
+            out.push_str("  <Let name=");
+            out.push_str(&quote(&l.name));
+            out.push_str(" value=");
+            out.push_str(&quote(&l.expr));
+            out.push_str(" />\n");
+        }
         for c in children {
             print_node(scene, c, depth + 1, out);
         }

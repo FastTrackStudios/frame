@@ -32,6 +32,8 @@
 //!   instance takes (a chip as wide as its name). `truncate="end"` cuts a
 //!   text wider than its box with `…`; `text_width(s, size)` measures in a
 //!   binding.
+//! - **Named values** — `<Let name="band_h" value="…" />` in a page,
+//!   frame or component: read by bare name in the bindings below it.
 //! - **Components** — a control drawn once (`<Component name="button"
 //!   arg:on="false">`, its parts reading `arg.on`) and placed by name
 //!   (`<Instance name="@mute" of="button" arg:on="track.mute">`). Placed
@@ -76,6 +78,7 @@ mod expand;
 mod field;
 mod layer;
 mod layout;
+mod lets;
 mod list;
 mod plan;
 mod schema;

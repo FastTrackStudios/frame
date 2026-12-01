@@ -13,8 +13,8 @@ use serde_json::Value;
 
 use crate::document::text::error::ParseError;
 use crate::document::text::schema::{
-    BIND_ATTRS, LAYOUT_ATTRS, TAGS, VARIABLES_TAG, attrs_for, default_name, owner_of, suggest_attr,
-    suggest_tag,
+    BIND_ATTRS, LAYOUT_ATTRS, LET_TAG, TAGS, VARIABLES_TAG, attrs_for, default_name, owner_of,
+    suggest_attr, suggest_tag,
 };
 use crate::document::text::values::{
     Keyword, effects_from_json, from_json, paints_from_json, parse_hex, rotation_matrix,
@@ -773,10 +773,63 @@ impl<'a> Builder<'a> {
                 self.variables(c)?;
                 continue;
             }
+            if c.tag == LET_TAG {
+                let named = self.named_value(c)?;
+                self.nodes[index].lets.push(named);
+                continue;
+            }
             children.push(self.build(c, Some(id))?);
         }
         self.nodes[index].children = children;
         Ok(id)
+    }
+
+    /// `<Let name="band_h" value="h >= 58 ? 24 : h - 2" />`: a named value
+    /// for its parent's subtree.
+    fn named_value(&self, el: &El) -> Result<crate::document::proto::Arg> {
+        if let Some(c) = el.children.first() {
+            return self.err(c.pos, format!("<{LET_TAG}> holds nothing"));
+        }
+        let (mut name, mut value) = (None, None);
+        for a in &el.attrs {
+            let text = match &a.value {
+                AttrValue::Bare(s) | AttrValue::Quoted(s) => s.clone(),
+                AttrValue::Json(j) => j.to_string(),
+                AttrValue::Flag => "true".to_owned(),
+            };
+            match a.name.as_str() {
+                "name" => name = Some((text, a.pos)),
+                "value" => value = Some(text),
+                other => {
+                    return self.err(
+                        a.pos,
+                        format!(
+                            "unknown attribute `{other}` on <{LET_TAG}> (it takes name=… value=…)"
+                        ),
+                    );
+                }
+            }
+        }
+        let Some((name, at)) = name else {
+            return self.err(el.pos, format!("<{LET_TAG}> needs name=\"…\""));
+        };
+        let ident = name
+            .chars()
+            .next()
+            .is_some_and(|c| c.is_alphabetic() || c == '_')
+            && name
+                .chars()
+                .all(|c| c.is_alphanumeric() || c == '_' || c == '.');
+        if !ident {
+            return self.err(at, format!("`{name}` is not a name a binding can read"));
+        }
+        let Some(expr) = value else {
+            return self.err(
+                el.pos,
+                format!("<{LET_TAG} name=\"{name}\"> needs value=\"…\""),
+            );
+        };
+        Ok(crate::document::proto::Arg { name, expr })
     }
 
     /// `<Variables modes="dark light">` and its `<Var name=… value=… dark=…>`

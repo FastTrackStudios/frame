@@ -7,6 +7,9 @@ use crate::document::proto::NodeKind;
 /// `<Document>` (see [`crate::document::proto::Variables`]).
 pub(crate) const VARIABLES_TAG: &str = "Variables";
 
+/// A named value for its parent's subtree (`<Let name=… value=… />`).
+pub(crate) const LET_TAG: &str = "Let";
+
 pub(crate) const TAGS: &[&str] = &[
     "Document",
     "Page",
