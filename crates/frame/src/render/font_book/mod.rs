@@ -785,7 +785,7 @@ impl Resolved {
     }
 }
 
-struct Pen(BezPath);
+pub(crate) struct Pen(pub(crate) BezPath);
 
 impl OutlinePen for Pen {
     fn move_to(&mut self, x: f32, y: f32) {
