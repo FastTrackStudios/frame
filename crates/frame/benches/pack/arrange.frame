@@ -1,0 +1,22 @@
+<Document>
+  <Page name="arr.lane">
+    <Frame name="Lane" w=1600 h=70>
+      <Rectangle name="Ground" w=1600 h=70 bind:w="w" bind:h="h" bind:fill="track.selected ? mix($ground, $accent, 0.06) : $ground" />
+      <Rectangle name="Rule" y=69 w=1600 h=1 bind:w="w" bind:y="h - 1" bind:fill="$rule" />
+    </Frame>
+  </Page>
+  <Page name="arr.item">
+    <Frame name="Item" w=120 h=68 clip>
+      <Rectangle name="Body" w=120 h=68 radius=3 bind:w="w" bind:h="h" bind:fill="mix($ground, item.color, item.muted ? 0.25 : 0.7)" />
+      <Frame name="%wave" x=0 y=14 w=120 h=54 bind:w="w" bind:h="max(h - 14, 0)" bind:visible="h >= 24" />
+      <Rectangle name="Title" w=120 h=14 bind:w="w" bind:fill="darken(item.color, 0.25)" bind:visible="h >= 24" />
+      <Text name="Name" x=4 y=1 w=112 h=12 size=10 bind:w="max(w - 8, 0)" bind:text="item.name" bind:fill="ink(item.color)" bind:visible="h >= 24 && w >= 30">Item</Text>
+      <Vector name="Fade in" w=120 h=68 bind:geometry="\"M0,0 L\" + fmt(item.fade_in, 2) + \",0 L0,\" + fmt(h, 2) + \" Z\"" bind:fill="#00000066" bind:visible="item.fade_in > 0" />
+      <Vector name="Fade out" w=120 h=68 bind:geometry="\"M\" + fmt(w, 2) + \",0 L\" + fmt(w - item.fade_out, 2) + \",0 L\" + fmt(w, 2) + \",\" + fmt(h, 2) + \" Z\"" bind:fill="#00000066" bind:visible="item.fade_out > 0" />
+      <Rectangle name="Selected" w=120 h=68 radius=3 bind:w="w" bind:h="h" stroke="#ffffff" stroke-weight=1 bind:stroke="$text" bind:visible="item.selected" />
+      <Frame name="@body" w=120 h=68 bind:w="w" bind:h="h" />
+      <Frame name="@left" w=6 h=68 bind:h="h" />
+      <Frame name="@right" x=114 w=6 h=68 bind:x="w - 6" bind:h="h" />
+    </Frame>
+  </Page>
+</Document>

@@ -1,0 +1,17 @@
+<Document>
+  <Page name="midi.key">
+    <Frame name="Key" w=64 h=12>
+      <Rectangle name="Body" w=64 h=12 bind:w="key.black ? w * 0.62 : w" bind:h="h" bind:fill="key.pressed ? $accent : (key.black ? $key.black : $key.white)" />
+      <Rectangle name="Rule" y=11 w=64 h=1 bind:w="w" bind:y="h - 1" bind:fill="$rule" bind:visible="!key.black" />
+      <Text name="Name" x=40 y=0 w=22 h=12 size=9 text-align="right" bind:text="key.name" bind:fill="#52525b" bind:visible="h >= 10 && key.name != \"\"">C4</Text>
+      <Frame name="@key" w=64 h=12 bind:w="w" bind:h="h" />
+    </Frame>
+  </Page>
+  <Page name="midi.note">
+    <Frame name="Note" w=40 h=12>
+      <Rectangle name="Body" w=40 h=12 radius=2 bind:w="w" bind:h="h" bind:fill="mix(darken(item.color, 0.4), item.color, note.velocity)" />
+      <Rectangle name="Selected" w=40 h=12 radius=2 bind:w="w" bind:h="h" stroke="#ffffff" stroke-weight=1 bind:stroke="$text" bind:visible="note.selected" />
+      <Frame name="@note" w=40 h=12 bind:w="w" bind:h="h" />
+    </Frame>
+  </Page>
+</Document>

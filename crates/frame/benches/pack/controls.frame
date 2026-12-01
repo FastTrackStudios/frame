@@ -1,0 +1,18 @@
+<Document>
+  <Page name="components">
+    <Component name="button" w=21 h=20 arg:on="false" arg:lit="#ef4444" arg:label="\"M\"">
+      <Rectangle name="Cap" w=21 h=20 radius=3 bind:fill="arg.on ? arg.lit : $control" />
+      <Text name="Label" x=0 y=4 w=21 h=12 size=10 text-align="center" bind:text="arg.label" bind:fill="arg.on ? #101010 : $text.dim">M</Text>
+    </Component>
+    <Component name="knob" w=24 h=24 arg:value="0.5">
+      <Rectangle name="Face" w=24 h=24 radius=12 fill="#27272a" />
+      <Vector name="Track" w=24 h=24 geometry="M 4.9 19.1 A 10 10 0 1 1 19.1 19.1" stroke="#52525b" stroke-weight=2 stroke-cap="round" />
+      <Vector name="Value" w=24 h=24 bind:geometry="arc(12, 12, 10, -135, 270 * arg.value)" bind:stroke="$accent" stroke="#38bdf8" stroke-weight=2 stroke-cap="round" />
+      <Rectangle name="Pointer" x=11 y=3 w=2 h=7 radius=1 fill="#e4e4e7" bind:rotation="-135 + 270 * arg.value" />
+    </Component>
+    <Component name="chip" w=36 h=22 arg:count="0">
+      <Rectangle name="Ground" w=36 h=22 radius=3 bind:fill="arg.count > 0 ? mix($control, $accent, 0.35) : $control" />
+      <Text name="Label" x=0 y=5 w=36 h=12 size=10 text-align="center" bind:fill="arg.count > 0 ? $text : $text.dim">FX</Text>
+    </Component>
+  </Page>
+</Document>

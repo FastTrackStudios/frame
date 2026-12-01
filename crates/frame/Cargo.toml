@@ -111,6 +111,11 @@ path = "tests/theme_slots.rs"
 required-features = ["theme"]
 
 [[example]]
+name = "theme_bench"
+path = "examples/theme_bench.rs"
+required-features = ["theme"]
+
+[[example]]
 name = "theme_host_bench"
 path = "examples/theme_host_bench.rs"
 required-features = ["theme"]
