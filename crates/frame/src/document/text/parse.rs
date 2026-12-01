@@ -703,13 +703,21 @@ impl<'a> Builder<'a> {
         // Validate attribute names.
         let valid = attrs_for(tag);
         let mut map: HashMap<&str, &Attr> = HashMap::new();
+        // A host slot (a node named `%name`) takes arguments too: what the
+        // theme tells the host about how to fill it.
+        let is_slot = el.attrs.iter().any(|a| {
+            a.name == "name"
+                && matches!(&a.value, AttrValue::Bare(v) | AttrValue::Quoted(v) if v.starts_with('%'))
+        });
         for a in &el.attrs {
             let name = a.name.as_str();
             let arg = name.strip_prefix(crate::document::text::schema::ARG_PREFIX);
-            if arg.is_some() && !crate::document::text::schema::takes_args(tag) {
+            if arg.is_some() && !is_slot && !crate::document::text::schema::takes_args(tag) {
                 return self.err(
                     a.pos,
-                    format!("`{name}`: only a <Component> or an <Instance> takes arguments"),
+                    format!(
+                        "`{name}`: only a <Component>, an <Instance> or a host slot (a node named `%…`) takes arguments"
+                    ),
                 );
             }
             if arg.is_none() && !valid.contains(&name) {

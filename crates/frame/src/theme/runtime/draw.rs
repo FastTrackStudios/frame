@@ -53,6 +53,45 @@ impl Scope for InstanceScope<'_> {
     }
 }
 
+/// A host slot (a node named `%name`) for one instance: where the theme
+/// put it, and what the theme says about filling it.
+///
+/// The arguments are the slot node's `arg:*` attributes, evaluated for
+/// this instance: `<Frame name="%wave" arg:ink="mix($item.ink, item.color,
+/// 0.4)" arg:style="\"bars\"" />` hands the host an `ink` colour and a
+/// `style` text. They are data, never painted: the slot node's own `fill`
+/// still is, under whatever the host draws.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Slot {
+    /// The name, without the `%`.
+    pub name: String,
+    /// Its box in instance space.
+    pub rect: Rect,
+    /// Its arguments, in the order written. One that came out missing
+    /// (a field the host has no data for) is left out.
+    pub args: Vec<(String, Value)>,
+}
+
+impl Slot {
+    /// The argument `name`.
+    #[must_use]
+    pub fn arg(&self, name: &str) -> Option<&Value> {
+        self.args.iter().find(|(n, _)| n == name).map(|(_, v)| v)
+    }
+
+    /// The argument `name`, as a colour.
+    #[must_use]
+    pub fn color(&self, name: &str) -> Option<crate::theme::expr::Rgba> {
+        self.arg(name).and_then(Value::color)
+    }
+
+    /// The argument `name`, as a number.
+    #[must_use]
+    pub fn num(&self, name: &str) -> Option<f64> {
+        self.arg(name).and_then(Value::num)
+    }
+}
+
 /// One instance being painted.
 #[derive(Clone, Copy)]
 struct Instance<'a> {
@@ -194,6 +233,59 @@ impl Theme {
             }
         }
         true
+    }
+
+    /// [`Theme::record_with`], handing `host` each shown slot whole: its
+    /// name, its box and its arguments ([`Slot`]).
+    pub fn record_slots<C: Canvas>(
+        &self,
+        role: &str,
+        size: (f64, f64),
+        fields: &dyn Fields,
+        canvas: &mut C,
+        at: Affine,
+        host: &mut dyn FnMut(&mut C, &Slot),
+    ) -> bool {
+        let Some((r, plan)) = self.plan(role, size, fields) else {
+            return false;
+        };
+        for seg in &plan.record {
+            match seg {
+                Seg::Picture(rec) => rec.replay(canvas, at),
+                Seg::Unit(unit) => self.paint_unit(
+                    &Instance {
+                        role: r,
+                        plan: &plan,
+                        size,
+                        fields,
+                    },
+                    unit,
+                    canvas,
+                    at,
+                ),
+                Seg::Slot(k) => {
+                    if let Some(t) = plan.slots.get(*k)
+                        && let Some(slot) = slot_of(r, &plan, t, size, fields)
+                    {
+                        host(canvas, &slot);
+                    }
+                }
+            }
+        }
+        true
+    }
+
+    /// The host's slots for this instance, as [`Theme::slots`] gives them,
+    /// each with its arguments.
+    #[must_use]
+    pub fn slot_list(&self, role: &str, size: (f64, f64), fields: &dyn Fields) -> Vec<Slot> {
+        let Some((r, plan)) = self.plan(role, size, fields) else {
+            return Vec::new();
+        };
+        plan.slots
+            .iter()
+            .filter_map(|t| slot_of(r, &plan, t, size, fields))
+            .collect()
     }
 
     /// Paint the parts of one instance of `role` that read live data, over
@@ -498,6 +590,38 @@ fn placed(
         }
     }
     Some(at)
+}
+
+/// A slot for this instance: placed, its arguments evaluated — or `None`
+/// when it is hidden.
+fn slot_of(
+    r: &Role,
+    plan: &Plan,
+    t: &crate::theme::runtime::plan::Target,
+    size: (f64, f64),
+    fields: &dyn Fields,
+) -> Option<Slot> {
+    let rect = placed(r, plan, t, size, fields)?;
+    let scope = InstanceScope {
+        size,
+        parent: plan.parents.get(&t.node).copied().unwrap_or(size),
+        fields,
+    };
+    let args = r
+        .slot_args
+        .get(&t.node)
+        .into_iter()
+        .flatten()
+        .filter_map(|(name, expr)| {
+            let v = expr.eval(&scope);
+            (!v.is_missing()).then(|| (name.clone(), v))
+        })
+        .collect();
+    Some(Slot {
+        name: t.name.clone(),
+        rect,
+        args,
+    })
 }
 
 fn moved(
