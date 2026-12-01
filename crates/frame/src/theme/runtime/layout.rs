@@ -30,6 +30,7 @@ struct BoxScope<'a> {
     parent: (f64, f64),
     /// The layout fields' values, by slot.
     layout: &'a [(u32, Value)],
+    font: &'a crate::render::canvas::Font,
 }
 
 impl Scope for BoxScope<'_> {
@@ -47,6 +48,12 @@ impl Scope for BoxScope<'_> {
             .find(|(s, _)| *s == slot)
             .map_or(Value::Missing, |(_, v)| v.clone())
     }
+
+    fn text_width(&self, text: &str, size: f64, weight: Option<f64>) -> Option<f64> {
+        Some(crate::theme::runtime::draw::measure_text(
+            self.font, text, size, weight,
+        ))
+    }
 }
 
 /// Lay `scene` (a role's subtree, rooted at `root`) out at `size`.
@@ -58,7 +65,20 @@ pub(crate) fn lay_out(
     size: (f64, f64),
     layout: &[(u32, Value)],
     binds: &[Bound],
+    hugs: &[(NodeId, f64)],
+    font: &crate::render::canvas::Font,
 ) -> HashMap<NodeId, (f64, f64)> {
+    // What hugs takes its content's size first, children before parents;
+    // then everything is placed top-down from the instance's box. What is
+    // inside a hugging frame follows it from the size it was drawn at.
+    let mut drawn = HashMap::new();
+    for (id, size) in hugged(scene, root, hugs) {
+        if let Some(n) = scene.node_mut(id) {
+            drawn.insert(id, (n.size.width, n.size.height));
+            n.size.width = size.0;
+            n.size.height = size.1;
+        }
+    }
     let mut by_node: HashMap<NodeId, Vec<&Bound>> = HashMap::new();
     for b in binds.iter().filter(|b| b.class == Class::Size) {
         by_node.entry(b.node).or_default().push(b);
@@ -68,6 +88,8 @@ pub(crate) fn lay_out(
         scene,
         size,
         layout,
+        font,
+        drawn,
         by_node,
         parents: &mut parents,
     };
@@ -81,6 +103,9 @@ struct Cx<'a, 'b> {
     scene: &'a mut Scene,
     size: (f64, f64),
     layout: &'a [(u32, Value)],
+    font: &'a crate::render::canvas::Font,
+    /// A hugging node's size as drawn (its `size` is now its content's).
+    drawn: HashMap<NodeId, (f64, f64)>,
     by_node: HashMap<NodeId, Vec<&'b Bound>>,
     parents: &'a mut HashMap<NodeId, (f64, f64)>,
 }
@@ -103,6 +128,7 @@ impl Cx<'_, '_> {
             size: self.size,
             parent,
             layout: self.layout,
+            font: self.font,
         };
         let values: Vec<(Prop, Value)> = binds
             .iter()
@@ -121,7 +147,11 @@ impl Cx<'_, '_> {
         let Some(node) = self.scene.node_mut(id) else {
             return;
         };
-        let old = (node.size.width, node.size.height);
+        let old = self
+            .drawn
+            .get(&id)
+            .copied()
+            .unwrap_or((node.size.width, node.size.height));
         node.size.width = new.0;
         node.size.height = new.1;
         let layout = node.layout.take();
@@ -336,4 +366,80 @@ fn follow_y(rule: Option<ResizeY>, old: f64, new: f64, y: f64, h: f64) -> (f64, 
         ResizeY::Scale => ResizeX::Scale,
     });
     follow_x(x_rule, old, new, y, h)
+}
+
+/// The size of every node under `root` that hugs, children first: a `hug`
+/// text as wide as `hugs` says its characters set, an auto-layout frame
+/// with `hug` (both axes, `"main"` or `"cross"`) as big as what flows in it,
+/// its padding and gaps. Children hidden or `absolute` take no room.
+fn hugged(scene: &Scene, root: NodeId, hugs: &[(NodeId, f64)]) -> Vec<(NodeId, (f64, f64))> {
+    let mut out: Vec<(NodeId, (f64, f64))> = Vec::new();
+    for id in scene.walk(root).into_iter().rev() {
+        let Some(n) = scene.node(id) else { continue };
+        let size_of = |c: &crate::document::proto::Node| {
+            out.iter()
+                .rev()
+                .find(|(k, _)| *k == c.id)
+                .map_or((c.size.width, c.size.height), |(_, s)| *s)
+        };
+        let new = match (&n.kind, &n.layout) {
+            (crate::document::proto::NodeKind::Text(t), _) if t.hug => hugs
+                .iter()
+                .find(|(h, _)| *h == id)
+                .map(|(_, w)| (*w, n.size.height)),
+            (_, Some(al)) if al.hug_main || al.hug_cross => {
+                let kids: Vec<(f64, f64)> = n
+                    .children
+                    .iter()
+                    .filter_map(|c| scene.node(*c))
+                    .filter(|c| c.visible && !c.layout_child.absolute)
+                    .map(size_of)
+                    .collect();
+                let row = al.direction == LayoutDirection::Horizontal;
+                let gaps = al.gap * kids.len().saturating_sub(1) as f64;
+                let along = kids
+                    .iter()
+                    .map(|s| if row { s.0 } else { s.1 })
+                    .sum::<f64>()
+                    + gaps;
+                let across = kids
+                    .iter()
+                    .map(|s| if row { s.1 } else { s.0 })
+                    .fold(0.0, f64::max);
+                let pad_w = al.padding_left + al.padding_right;
+                let pad_h = al.padding_top + al.padding_bottom;
+                let (w, h) = if row {
+                    (along + pad_w, across + pad_h)
+                } else {
+                    (across + pad_w, along + pad_h)
+                };
+                let (hug_w, hug_h) = if row {
+                    (al.hug_main, al.hug_cross)
+                } else {
+                    (al.hug_cross, al.hug_main)
+                };
+                Some((
+                    if hug_w { w } else { n.size.width },
+                    if hug_h { h } else { n.size.height },
+                ))
+            }
+            _ => None,
+        };
+        if let Some(s) = new {
+            out.push((id, s));
+        }
+    }
+    out
+}
+
+/// The size `root` takes for its content: [`hugged`]'s for a root that
+/// hugs, what it was drawn at otherwise.
+pub(crate) fn natural(scene: &Scene, root: NodeId, hugs: &[(NodeId, f64)]) -> (f64, f64) {
+    let drawn = scene
+        .node(root)
+        .map_or((0.0, 0.0), |n| (n.size.width, n.size.height));
+    hugged(scene, root, hugs)
+        .into_iter()
+        .find(|(id, _)| *id == root)
+        .map_or(drawn, |(_, s)| s)
 }

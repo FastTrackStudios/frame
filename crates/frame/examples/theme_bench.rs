@@ -62,6 +62,7 @@ const SOURCES: &[(&str, &str)] = &[
     ),
     ("strip.frame", include_str!("../benches/pack/strip.frame")),
     ("editor.frame", include_str!("../benches/pack/editor.frame")),
+    ("band.frame", include_str!("../benches/pack/band.frame")),
 ];
 
 const TRACKS: usize = 100;
@@ -69,6 +70,13 @@ const ITEMS_PER_TRACK: usize = 50;
 const STRIPS: usize = 64;
 const KEYS: usize = 128;
 const NOTES: usize = 10_000;
+const CHIPS: usize = 1_000;
+
+/// A chord chart's names: a band of chips repeats a song's few chords.
+const CHORDS: &[&str] = &[
+    "C", "Am", "F", "G", "Em", "Dm7", "G7", "Cmaj7", "Fmaj7/A", "Bb", "Gsus4", "E7/G#", "Am/G",
+    "D", "A7", "Bm7b5", "Ebmaj7", "Ab", "Db9", "F#m7", "B7", "Esus2", "C/E", "G/B",
+];
 
 /// The host's fields, in slot order. One schema for every page, as a host
 /// has today.
@@ -98,6 +106,8 @@ const STATIC: &[&str] = &[
     "key.name",
     "note.velocity",
     "note.selected",
+    "mark.text",
+    "mark.selected",
 ];
 const LIVE: &[&str] = &["strip.fader", "meter.l", "meter.r"];
 
@@ -294,6 +304,18 @@ fn editor() -> Vec<View> {
     keys.chain(notes).collect()
 }
 
+/// A chord band: each chip's values, unsized (the host measures them).
+fn chips() -> Vec<Vec<Value>> {
+    (0..CHIPS)
+        .map(|i| {
+            let mut v = vec![Value::Missing; STATIC.len() + LIVE.len()];
+            v[slot("mark.text")] = Value::text(CHORDS[i % CHORDS.len()]);
+            v[slot("mark.selected")] = Value::Bool(i % 50 == 0);
+            v
+        })
+        .collect()
+}
+
 fn record(theme: &Theme, views: &[View], rec: &mut Recording) {
     rec.clear();
     for v in views {
@@ -319,7 +341,7 @@ fn main() {
     });
     row(
         &mut rows,
-        "parse and compile the pack (6 files), cold",
+        "parse and compile the pack (7 files), cold",
         1,
         cold,
     );
@@ -454,6 +476,42 @@ fn main() {
         measure(30, || {
             for v in &rows_only {
                 let _ = theme.hit(v.role, v.size, &v.values, Point::new(305.0, 20.0));
+            }
+        }),
+    );
+
+    // ── a band of chips sized to their names ──
+    let band = chips();
+    row(
+        &mut rows,
+        "measure 1,000 chord chips, each to its name",
+        CHIPS,
+        measure(10, || {
+            for v in &band {
+                let _ = theme.measure("band.chord", v);
+            }
+        }),
+    );
+    let sized: Vec<(f64, f64)> = band
+        .iter()
+        .map(|v| theme.measure("band.chord", v).expect("a role"))
+        .collect();
+    row(
+        &mut rows,
+        "record 1,000 chord chips at their measured widths",
+        CHIPS,
+        measure(10, || {
+            rec.clear();
+            let mut x = 0.0;
+            for (v, size) in band.iter().zip(&sized) {
+                theme.record(
+                    "band.chord",
+                    *size,
+                    v,
+                    &mut rec,
+                    Affine::translate((x, 0.0)),
+                );
+                x += size.0 + 2.0;
             }
         }),
     );

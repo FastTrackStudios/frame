@@ -1,0 +1,7 @@
+<Document>
+  <Page name="band.chord">
+    <Frame name="Chip" w=40 h=16 layout="row" hug="main" padding="0 5" align="center" radius=3 bind:fill="mark.selected ? $accent : mix($ground, $text, 0.12)">
+      <Text name="Label" hug w=30 h=12 size=9 weight=600 bind:text="mark.text" bind:fill="$text">C</Text>
+    </Frame>
+  </Page>
+</Document>

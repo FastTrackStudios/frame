@@ -37,6 +37,7 @@ struct InstanceScope<'a> {
     size: (f64, f64),
     parent: (f64, f64),
     fields: &'a dyn Fields,
+    font: &'a crate::render::canvas::Font,
 }
 
 impl Scope for InstanceScope<'_> {
@@ -51,6 +52,24 @@ impl Scope for InstanceScope<'_> {
     fn field(&self, slot: u32) -> Value {
         self.fields.field(slot)
     }
+
+    fn text_width(&self, text: &str, size: f64, weight: Option<f64>) -> Option<f64> {
+        Some(measure_text(self.font, text, size, weight))
+    }
+}
+
+/// How wide `text` sets in the theme's font at `size` and `weight`.
+pub(crate) fn measure_text(
+    font: &crate::render::canvas::Font,
+    text: &str,
+    size: f64,
+    weight: Option<f64>,
+) -> f64 {
+    let spec = crate::render::fonts::FontSpec {
+        weight,
+        ..Default::default()
+    };
+    font.width_of(&spec, text, size, 0.0)
 }
 
 /// The canvas a record pass paints through: a clip closed and at once
@@ -242,6 +261,9 @@ struct Instance<'a> {
     fields: &'a dyn Fields,
 }
 
+/// How many layouts one role keeps before it forgets them all.
+const PLANS_CAP: usize = 4096;
+
 /// Quantize a size to the layout cache's key (a hundredth of a pixel).
 fn key(size: (f64, f64), layout: &[(u32, Value)]) -> crate::theme::runtime::plan::PlanKey {
     let q = |v: f64| (v.max(0.0) * 100.0).round() as u64;
@@ -270,16 +292,90 @@ impl Theme {
             .layout_slots()
             .map(|s| (s, fields.field(s)))
             .collect();
+        let hugs = self.hug_widths(r, size, fields);
+        let mut key = key(size, &layout);
+        key.2.extend(
+            hugs.iter()
+                .map(|(_, w)| (w.max(0.0) * 100.0).round() as u64),
+        );
         let mut plans = r
             .plans
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if plans.len() >= PLANS_CAP && !plans.contains_key(&key) {
+            // A role drawn at very many sizes (one per item width, one per
+            // name a chip hugs): start again rather than grow forever.
+            plans.clear();
+        }
         let plan = plans
-            .entry(key(size, &layout))
-            .or_insert_with(|| Arc::new(Plan::build(r, size, &layout, &self.font)))
+            .entry(key)
+            .or_insert_with(|| Arc::new(Plan::build(r, size, &layout, &hugs, &self.font)))
             .clone();
         drop(plans);
         Some((r, plan))
+    }
+
+    /// Each hugging text's width for this instance (its text and size
+    /// bindings evaluated, measured, the pixel each side it is set in by).
+    fn hug_widths(&self, r: &Role, size: (f64, f64), fields: &dyn Fields) -> Vec<(NodeId, f64)> {
+        r.hugs
+            .iter()
+            .filter_map(|&id| {
+                let node = r.scene.node(id)?;
+                let crate::document::proto::NodeKind::Text(t) = &node.kind else {
+                    return None;
+                };
+                let scope = InstanceScope {
+                    size,
+                    parent: size,
+                    fields,
+                    font: &self.font,
+                };
+                let mut text: Option<Arc<str>> = None;
+                let mut font_size = t.font_size;
+                for b in r.binds.iter().filter(|b| b.node == id) {
+                    match b.prop {
+                        Prop::Text => text = b.expr.eval(&scope).as_text().or(text),
+                        Prop::Size => {
+                            if let Some(n) = b.expr.eval(&scope).num() {
+                                font_size = n.max(0.0);
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+                let text = text.as_deref().unwrap_or(&t.characters);
+                Some((id, text_box_width(&self.font, t, text, font_size)))
+            })
+            .collect()
+    }
+
+    /// The size an instance of `role` takes for its data: what it was drawn
+    /// at, except along an axis its root hugs (`hug` on an auto-layout
+    /// frame), where it is its content's — each `hug` text as wide as its
+    /// characters set in the theme's font. A chip, a button or a name tag
+    /// drawn at this size is as wide as its label. `None` for an unknown
+    /// role.
+    #[must_use]
+    pub fn measure(&self, role: &str, fields: &dyn Fields) -> Option<(f64, f64)> {
+        let r = self.roles.get(role)?;
+        let hugs = self.hug_widths(r, r.authored, fields);
+        Some(crate::theme::runtime::layout::natural(
+            &r.scene, r.root, &hugs,
+        ))
+    }
+
+    /// How wide `text` sets at `size` px (and `weight`, regular when
+    /// `None`) in this theme's font: what `text_width(…)` gives a binding.
+    #[must_use]
+    pub fn text_width(&self, text: &str, size: f64, weight: Option<f64>) -> f64 {
+        measure_text(&self.font, text, size, weight)
+    }
+
+    /// The font this theme sets its text in.
+    #[must_use]
+    pub fn font(&self) -> &crate::render::canvas::Font {
+        &self.font
     }
 
     /// Lay `role` out at `size` now, so the first [`Theme::record`] at that
@@ -545,6 +641,7 @@ impl Theme {
                     size,
                     parent,
                     fields,
+                    font: &plan.font,
                 })
                 .truthy()
                 == Some(false)
@@ -611,6 +708,7 @@ impl Theme {
                 size,
                 parent,
                 fields,
+                font: &plan.font,
             })
         }));
         let hash = crate::theme::runtime::plan::hash_of(&values);
@@ -665,6 +763,7 @@ impl Theme {
                 size,
                 parent,
                 fields,
+                font: &plan.font,
             });
             if v.is_missing() {
                 continue;
@@ -714,6 +813,7 @@ impl Theme {
                     size,
                     parent,
                     fields,
+                    font: &plan.font,
                 })
                 .num()
             else {
@@ -765,6 +865,7 @@ impl Theme {
                     size,
                     parent,
                     fields,
+                    font: &plan.font,
                 })
                 .num()
             else {
@@ -796,7 +897,7 @@ impl Theme {
             let i = plan.order.get(&id).map_or(0, |s| s.0);
             !hidden.iter().any(|(s, e)| *s <= i && i < *e)
         };
-        paint_filtered(canvas, &prims, root, &self.font, &keep);
+        paint_filtered(canvas, &prims, root, &plan.font, &keep);
     }
 }
 
@@ -821,6 +922,7 @@ fn placed(
                 size,
                 parent,
                 fields,
+                font: &plan.font,
             })
             .num()
         else {
@@ -849,6 +951,7 @@ fn slot_of(
         size,
         parent: plan.parents.get(&t.node).copied().unwrap_or(size),
         fields,
+        font: &plan.font,
     };
     let args = r
         .slot_args
@@ -882,6 +985,7 @@ fn moved(
             size,
             parent,
             fields,
+            font: &plan.font,
         });
         match b.prop {
             Prop::Visible if v.truthy() == Some(false) => return None,
@@ -1157,4 +1261,22 @@ fn keep_gradient(fill: &mut FillPaint, from: (f64, f64, f64, f64), to: (f64, f64
             [md * t.c, md * t.d, md.mul_add(t.ty, my)],
         ],
     ));
+}
+
+/// The box a hugging text takes for `text` at `size`: its advance, and the
+/// pixel the painter sets it in by on each side.
+pub(crate) fn text_box_width(
+    font: &crate::render::canvas::Font,
+    t: &crate::document::proto::TextData,
+    text: &str,
+    size: f64,
+) -> f64 {
+    use crate::document::proto::TextCase;
+    let spec = crate::render::anyrender_renderer::text_font(t);
+    let cased = match t.text_case {
+        TextCase::Upper | TextCase::SmallCaps | TextCase::SmallCapsForced => text.to_uppercase(),
+        TextCase::Lower => text.to_lowercase(),
+        _ => text.to_owned(),
+    };
+    font.width_of(&spec, &cased, size.max(1.0), t.letter_spacing) + 2.0
 }

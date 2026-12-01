@@ -22,11 +22,19 @@ pub static INTER: &[u8] = crate::render::font_book::INTER;
 
 type Cache = Mutex<HashMap<(u64, u32, u32, u64), Arc<BezPath>>>;
 
+/// Widths measured, by a hash of (spec, size, spacing) and then the text.
+type Widths = Mutex<HashMap<u64, Vec<(Box<str>, f64)>>>;
+
+/// How many widths a font keeps before it forgets them all: names repeat
+/// (a track's, a chord's), so a few thousand hold a session's.
+const WIDTHS_CAP: usize = 8192;
+
 /// A font book and its outline cache.
 #[derive(Clone)]
 pub struct Font {
     book: Cow<'static, FontBook>,
     cache: Arc<Cache>,
+    widths: Arc<Widths>,
 }
 
 impl std::fmt::Debug for Font {
@@ -70,6 +78,7 @@ impl Font {
         Self {
             book,
             cache: Arc::new(Mutex::new(HashMap::new())),
+            widths: Arc::new(Mutex::new(HashMap::new())),
         }
     }
 
@@ -87,6 +96,8 @@ impl Font {
             Cow::Owned(book) => Cow::Owned(Self {
                 book: Cow::Owned(book),
                 cache: self.cache.clone(),
+                // Another book sets text differently.
+                widths: Arc::new(Mutex::new(HashMap::new())),
             }),
         }
     }
@@ -115,7 +126,88 @@ impl Font {
     /// How wide `text` sets in `spec`.
     #[must_use]
     pub fn width_of(&self, spec: &FontSpec, text: &str, size: f64, spacing: f64) -> f64 {
-        crate::render::text_advance(&self.book, spec, text, size, spacing)
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        (
+            &spec.family,
+            spec.weight.map(f64::to_bits),
+            &spec.style,
+            spec.width.map(f64::to_bits),
+        )
+            .hash(&mut h);
+        (size.to_bits(), spacing.to_bits()).hash(&mut h);
+        let style = h.finish();
+        let lock = || {
+            self.widths
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+        };
+        if let Some(w) = lock()
+            .get(&style)
+            .and_then(|b| b.iter().find(|(t, _)| &**t == text))
+            .map(|(_, w)| *w)
+        {
+            return w;
+        }
+        let w = crate::render::text_advance(&self.book, spec, text, size, spacing);
+        let mut widths = lock();
+        if widths.values().map(Vec::len).sum::<usize>() >= WIDTHS_CAP {
+            widths.clear();
+        }
+        widths.entry(style).or_default().push((text.into(), w));
+        w
+    }
+
+    /// `text` cut to fit `max` px wide in `spec`, `…` where it was cut
+    /// (`how`: which part gives way). Borrowed when it fits whole; empty
+    /// when not even the ellipsis fits.
+    #[must_use]
+    pub fn fit<'a>(
+        &self,
+        spec: &FontSpec,
+        text: &'a str,
+        size: f64,
+        spacing: f64,
+        max: f64,
+        how: crate::document::proto::TextTruncate,
+    ) -> Cow<'a, str> {
+        use crate::document::proto::TextTruncate;
+        const ELLIPSIS: &str = "\u{2026}";
+        // The whole text is measured through the cache (it is drawn again
+        // each frame); the cuts tried are not kept.
+        let width = |s: &str| crate::render::text_advance(&self.book, spec, s, size, spacing);
+        if self.width_of(spec, text, size, spacing) <= max {
+            return Cow::Borrowed(text);
+        }
+        let chars: Vec<char> = text.chars().collect();
+        let keep = |n: usize| -> String {
+            let (head, tail) = match how {
+                TextTruncate::End => (n, 0),
+                TextTruncate::Start => (0, n),
+                TextTruncate::Middle => (n.div_ceil(2), n / 2),
+            };
+            let mut s: String = chars[..head]
+                .iter()
+                .collect::<String>()
+                .trim_end()
+                .to_owned();
+            s.push_str(ELLIPSIS);
+            s.extend(chars[chars.len() - tail..].iter());
+            s
+        };
+        // The most characters kept that still fit: widths grow with n.
+        let (mut lo, mut hi) = (0, chars.len());
+        if width(&keep(0)) > max {
+            return Cow::Owned(String::new());
+        }
+        while lo < hi {
+            let mid = (lo + hi).div_ceil(2);
+            if width(&keep(mid)) <= max {
+                lo = mid;
+            } else {
+                hi = mid - 1;
+            }
+        }
+        Cow::Owned(keep(lo))
     }
 
     /// `text` at `weight` as one path, its pen starting at the origin on

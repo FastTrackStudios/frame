@@ -1155,6 +1155,7 @@ impl Cx<'_> {
                             doc::TextAlign::Right => TextAlignment::Right,
                             doc::TextAlign::Left | doc::TextAlign::Justified => TextAlignment::Left,
                         },
+                        truncate: text.truncate,
                         effects: effects
                             .iter()
                             .filter(|e| match e.kind {

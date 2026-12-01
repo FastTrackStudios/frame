@@ -293,6 +293,12 @@ fn attributes(n: &Node, has_children: bool) -> (Vec<(&'static str, String)>, Opt
         if !t.runs.is_empty() {
             a.push(("runs", braced(&runs_json(&t.runs))));
         }
+        if t.hug {
+            a.push(("hug", "true".into()));
+        }
+        if let Some(cut) = t.truncate {
+            a.push(("truncate", quote(&cut.keyword())));
+        }
         if !t.characters.is_empty() {
             if has_children || t.characters.contains('\n') {
                 a.push(("text", quote(&t.characters)));

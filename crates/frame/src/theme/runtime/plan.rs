@@ -44,6 +44,8 @@ pub(crate) struct Plan {
     /// What each record unit painted, by the values its bindings came to
     /// (one per [`Plan::record`] segment).
     pub(crate) painted: Vec<std::sync::Mutex<Painted>>,
+    /// The theme's font: what text is set and measured in.
+    pub(crate) font: std::sync::Arc<Font>,
 }
 
 /// How many pictures one unit keeps. A unit that fills this with more
@@ -198,10 +200,11 @@ impl Plan {
         role: &Role,
         size: (f64, f64),
         layout: &[(u32, crate::theme::expr::Value)],
-        font: &Font,
+        hugs: &[(NodeId, f64)],
+        font: &std::sync::Arc<Font>,
     ) -> Plan {
         let mut scene: Scene = role.scene.clone();
-        let parents = lay_out(&mut scene, role.root, size, layout, &role.binds);
+        let parents = lay_out(&mut scene, role.root, size, layout, &role.binds, hugs, font);
         let prims = crate::render::build_scene_primitives(&scene, role.root);
         let boxes = crate::render::build_scene_layout_boxes(&scene, role.root);
 
@@ -509,6 +512,7 @@ impl Plan {
             targets,
             slots,
             painted,
+            font: font.clone(),
         }
     }
 }

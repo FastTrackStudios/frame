@@ -153,6 +153,7 @@ pub(crate) const TEXT_ATTRS: &[&str] = &[
     "case",
     "text-align",
     "runs",
+    "truncate",
 ];
 
 /// Attributes only one element accepts: `(attr, tag)`.

@@ -87,6 +87,7 @@ With `layout` set, a container places its children like CSS flexbox and ignores 
 | `wrap` | bool | `false` |
 | `justify` | main axis: `start`, `center`, `end` or `space-between` | unset (start) |
 | `align` | cross axis: `start`, `center`, `end` or `baseline` | unset (start) |
+| `hug` | size from the children: `hug` (both axes), `hug="main"` or `hug="cross"`. A theme's page whose root hugs is as big as its content for each instance's data (`Theme::measure`). | off |
 
 ### Inside an auto-layout parent
 
@@ -111,6 +112,8 @@ With `layout` set, a container places its children like CSS flexbox and ignores 
 | `letter-spacing` | px | `0` |
 | `case` | `original upper lower title small-caps small-caps-forced` | `original` |
 | `text-align` | `left`, `center`, `right` or `justified` | `left` |
+| `hug` | bool: as wide as its characters on one line (in a theme, for each instance's text); an auto-layout row around it that hugs grows and shrinks with it | `false` |
+| `truncate` | `end`, `middle` or `start`: text wider than its box is cut there, `…` in its place (one plain line; `middle` keeps both ends, for file names) | none: it runs past the box |
 | `runs` | `{[{"text":"Bold","font_weight":700,"fills":["#ff0000"]}, …]}`: styled spans in order. Their `text` values concatenate to the characters. Span keys: `text`, `fills`, `font_family`, `font_size`, `font_weight`, `font_style`, `font_width`, `letter_spacing`. A span inherits the keys it leaves out. | none |
 
 The text color is `fill`.
