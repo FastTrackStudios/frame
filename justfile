@@ -15,6 +15,11 @@ test:
 fmt:
     cargo fmt --all
 
+# The theme runtime on a DAW's job (crates/frame/benches/pack): the table in
+# docs/perf/baseline.md, and its allocation bounds (`just bench --check`).
+bench *ARGS:
+    cargo run --release --example theme_bench -- {{ARGS}}
+
 # `frame` (core) depends on no architect, vox, Dioxus or figcraft crate.
 boundary:
     scripts/check-core-boundary.sh

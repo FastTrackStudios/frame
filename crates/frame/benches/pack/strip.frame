@@ -1,0 +1,27 @@
+<Document>
+  <Page name="mcp.strip">
+    <Frame name="Strip" w=86 h=400>
+      <Rectangle name="Ground" w=86 h=400 bind:h="h" bind:fill="mix($ground, track.color, 0.2)" />
+      <Frame name="Buttons" x=4 y=4 w=78 h=20 layout="row" gap=4>
+        <Instance name="Mute" of="button" w=21 h=20 arg:on="track.mute" arg:lit="$mute" arg:label="\"M\"" />
+        <Instance name="Solo" of="button" w=21 h=20 arg:on="track.solo" arg:lit="$solo" arg:label="\"S\"" />
+        <Instance name="Arm" of="button" w=21 h=20 arg:on="track.armed" arg:lit="$rec" arg:label="\"R\"" />
+      </Frame>
+      <Instance name="Pan" of="knob" x=31 y=30 w=24 h=24 arg:value="track.pan" />
+      <Frame name="Travel" x=16 y=64 w=24 h=300 resize-y="stretch">
+        <Rectangle name="Slot" x=11 w=2 h=300 resize-y="stretch" bind:fill="$ground.deep" />
+        <Rectangle name="@fader" w=24 h=14 radius=2 bind:fill="$text.dim" bind:y="(1 - strip.fader) * (ph - 14)" />
+      </Frame>
+      <Frame name="Well L" x=52 y=64 w=8 h=300 resize-y="stretch" bind:fill="$ground.deep">
+        <Rectangle name="Level" w=8 h=300 bind:fill="meter.l > 0.9 ? $meter.hot : $meter" bind:h="ph * meter.l" bind:y="ph * (1 - meter.l)" />
+      </Frame>
+      <Frame name="Well R" x=64 y=64 w=8 h=300 resize-y="stretch" bind:fill="$ground.deep">
+        <Rectangle name="Level" w=8 h=300 bind:fill="meter.r > 0.9 ? $meter.hot : $meter" bind:h="ph * meter.r" bind:y="ph * (1 - meter.r)" />
+      </Frame>
+      <Text name="@name" x=2 y=380 w=82 h=16 size=11 text-align="center" resize-y="bottom" bind:text="track.name" bind:fill="track.selected ? $text : $text.dim">Track</Text>
+      <Frame name="@mute" x=4 y=4 w=21 h=20 />
+      <Frame name="@solo" x=29 y=4 w=21 h=20 />
+      <Frame name="@arm" x=54 y=4 w=21 h=20 />
+    </Frame>
+  </Page>
+</Document>
