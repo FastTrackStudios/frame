@@ -105,6 +105,11 @@ name = "theme_host"
 path = "tests/theme_host.rs"
 required-features = ["embed", "theme"]
 
+[[test]]
+name = "theme_slots"
+path = "tests/theme_slots.rs"
+required-features = ["theme"]
+
 [[example]]
 name = "theme_host_bench"
 path = "examples/theme_host_bench.rs"

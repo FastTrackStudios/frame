@@ -22,7 +22,10 @@
 //!   host asks [`Theme::hit`] what is under the pointer and gets `mute`.
 //! - **Host slots** — a node named `%icon` is a place the host draws into
 //!   itself (an icon it holds, a curve it computes): [`Theme::slots`]
-//!   says where each shown one is, after the theme has laid it out.
+//!   says where each shown one is, after the theme has laid it out. Its
+//!   `arg:*` attributes are what the theme tells the host about filling
+//!   it (`<Frame name="%wave" arg:ink="$item.wave" />`): [`Theme::slot_list`]
+//!   and [`Theme::record_slots`] hand them over, evaluated ([`Slot`]).
 //! - **Components** — a control drawn once (`<Component name="button"
 //!   arg:on="false">`, its parts reading `arg.on`) and placed by name
 //!   (`<Instance name="@mute" of="button" arg:on="track.mute">`). Placed
@@ -68,7 +71,7 @@ mod plan;
 mod schema;
 
 pub use compile::{Diagnostic, Theme};
-pub use draw::Fields;
+pub use draw::{Fields, Slot};
 pub use layer::layer;
 pub use schema::Schema;
 

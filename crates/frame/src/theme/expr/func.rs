@@ -41,6 +41,7 @@ funcs! {
     Darken = "darken", 2, 2;
     Lift = "lift", 2, 2;
     Luma = "luma", 1, 1;
+    Luminance = "luminance", 1, 1;
     Ink = "ink", 1, 3;
     Upper = "upper", 1, 1;
     Lower = "lower", 1, 1;
@@ -178,6 +179,7 @@ impl Func {
                 })
             })()),
             Func::Luma => num(c(0).map(Rgba::luma)),
+            Func::Luminance => num(c(0).map(Rgba::luminance)),
             Func::Ink => col((|| {
                 let ground = c(0)?;
                 let dark = if a.len() > 1 {

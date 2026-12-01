@@ -46,6 +46,10 @@ pub(crate) struct Expanded {
     /// The bindings of every node copied out of a component, already
     /// parsed in its instance's scope (the node's own `bind` is emptied).
     pub(crate) parsed: HashMap<NodeId, Vec<Parsed>>,
+    /// The arguments of every host slot (a node named `%name`) copied out
+    /// of a component, parsed in its instance's scope (the node's own
+    /// `args` are emptied). `prop` is the argument's name.
+    pub(crate) slot_args: HashMap<NodeId, Vec<Parsed>>,
 }
 
 /// A component's arguments in one instance: name → the expression it
@@ -54,6 +58,9 @@ type Scope = BTreeMap<String, Expr>;
 
 /// The prefix a component reads its arguments by.
 const ARG: &str = "arg.";
+
+/// What a host slot's name starts with.
+pub(crate) const SLOT: char = '%';
 
 pub(crate) fn expand(source: &Scene, diags: &mut Vec<Diagnostic>) -> Expanded {
     let mut components: HashMap<&str, NodeId> = HashMap::new();
@@ -73,6 +80,7 @@ pub(crate) fn expand(source: &Scene, diags: &mut Vec<Diagnostic>) -> Expanded {
     let mut out = Expanded {
         scene: source.clone(),
         parsed: HashMap::new(),
+        slot_args: HashMap::new(),
     };
     // The instances outside any component: those inside one are placed as
     // that component is.
@@ -250,6 +258,20 @@ impl Cx<'_> {
                 }
                 if !parsed.is_empty() {
                     self.out.parsed.insert(n.id, parsed);
+                }
+                // A slot's arguments, where the component's own are in
+                // scope: `arg:ink="arg.on ? $lit : $dim"`.
+                if old != comp_id && n.name.starts_with(SLOT) && !n.args.is_empty() {
+                    let args = std::mem::take(&mut n.args)
+                        .into_iter()
+                        .map(|a| Parsed {
+                            expr: crate::theme::expr::parse(&a.expr)
+                                .map_err(|e| e.to_string())
+                                .and_then(|e| substitute(e, Some(&scope))),
+                            prop: a.name,
+                        })
+                        .collect();
+                    self.out.slot_args.insert(n.id, args);
                 }
             }
             self.out.scene.nodes.insert(n.id, n);

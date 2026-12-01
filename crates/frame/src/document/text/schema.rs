@@ -164,7 +164,8 @@ pub(crate) const KIND_ATTRS: &[(&str, &str)] = &[
 ];
 
 /// A component's arguments, `arg:<name>="<expr>"`: the defaults on a
-/// <Component>, the values on an <Instance>.
+/// <Component>, the values on an <Instance>. On a host slot (a node named
+/// `%name`) they are what the theme tells the host about filling it.
 pub(crate) const ARG_PREFIX: &str = "arg:";
 
 /// Whether `tag` takes `arg:*` attributes.
