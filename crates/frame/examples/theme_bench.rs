@@ -63,6 +63,7 @@ const SOURCES: &[(&str, &str)] = &[
     ("strip.frame", include_str!("../benches/pack/strip.frame")),
     ("editor.frame", include_str!("../benches/pack/editor.frame")),
     ("band.frame", include_str!("../benches/pack/band.frame")),
+    ("list.frame", include_str!("../benches/pack/list.frame")),
 ];
 
 const TRACKS: usize = 100;
@@ -341,7 +342,7 @@ fn main() {
     });
     row(
         &mut rows,
-        "parse and compile the pack (7 files), cold",
+        "parse and compile the pack (8 files), cold",
         1,
         cold,
     );
@@ -456,6 +457,88 @@ fn main() {
         "record the MIDI editor: 128 keys, 10,000 notes",
         editor.len(),
         measure(10, || record(&theme, &editor, &mut rec)),
+    );
+
+    // ── a batch: the notes as instances the theme keeps ──
+    let notes: Vec<&View> = editor.iter().filter(|v| v.role == "midi.note").collect();
+    let mut batch = theme.batch("midi.note").expect("a role");
+    for v in &notes {
+        batch.push(v.size, v.at, v.values.clone());
+    }
+    // A view of the editor: 1,600 px of time, every key.
+    let viewport = kurbo::Rect::new(0.0, 0.0, 1600.0, KEYS as f64 * 12.0);
+    let mut tally = frame::render::canvas::Tally::default();
+    let mut shown = 0;
+    row(
+        &mut rows,
+        "batch of 10,000 notes: first paint of the ~180 in view",
+        1,
+        once(|| shown = batch.paint(&theme, &mut tally, viewport)),
+    );
+    row(
+        &mut rows,
+        "batch of 10,000 notes: a steady frame (nothing changed)",
+        shown,
+        measure(30, || {
+            batch.paint(&theme, &mut tally, viewport);
+        }),
+    );
+    let selected = slot("note.selected") as u32;
+    let mut on = false;
+    row(
+        &mut rows,
+        "batch of 10,000 notes: one note selected, the frame after",
+        shown,
+        measure(30, || {
+            on = !on;
+            batch.set(3, selected, Value::Bool(on));
+            batch.paint(&theme, &mut tally, viewport);
+        }),
+    );
+
+    // ── a list of 100,000 rows, a section header every 50 ──
+    const LIST: usize = 100_000;
+    let list_rows: Vec<Vec<Value>> = (0..LIST).map(|i| values(i)[..6].to_vec()).collect();
+    let mut layout = frame::theme::runtime::ListLayout::new(
+        (0..LIST).map(|i| if i.is_multiple_of(50) { 26.0 } else { 22.0 }),
+    );
+    layout.set_headers((0..LIST).step_by(50).collect());
+    let view = kurbo::Rect::new(0.0, 0.0, 280.0, 900.0);
+    let mut list = frame::theme::runtime::List::new();
+    let row_of = |i: usize| frame::theme::runtime::Row {
+        key: i as u64,
+        role: if i.is_multiple_of(50) {
+            "list.header"
+        } else {
+            "list.row"
+        },
+        values: &list_rows[i],
+    };
+    let mut scroll = 1_000_000.0;
+    row(
+        &mut rows,
+        "list of 100,000 rows: first paint of a 900 px view",
+        1,
+        once(|| {
+            list.paint(&theme, &mut tally, &layout, scroll, view, row_of);
+        }),
+    );
+    row(
+        &mut rows,
+        "list of 100,000 rows: a steady frame",
+        1,
+        measure(30, || {
+            list.paint(&theme, &mut tally, &layout, scroll, view, row_of);
+        }),
+    );
+    row(
+        &mut rows,
+        "list of 100,000 rows: scrolled one row (22 px) a frame",
+        1,
+        measure(30, || {
+            scroll += 22.0;
+            list.paint(&theme, &mut tally, &layout, scroll, view, row_of);
+        }),
     );
 
     // ── hit testing ──
@@ -586,6 +669,8 @@ fn main() {
         };
         bound("live pass, the mixer", LIVE_ALLOCS_PER_STRIP);
         bound("record the arrangement", RECORD_ALLOCS_PER_INSTANCE);
+        bound("batch of 10,000 notes: a steady frame", 0.0);
+        bound("list of 100,000 rows: a steady frame", 0.0);
         println!("bounds hold");
     }
 }

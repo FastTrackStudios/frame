@@ -83,6 +83,21 @@ pub trait Canvas {
         false
     }
 
+    /// A run of `font`'s glyphs at `size` px, each placed by its own x, y
+    /// (baseline, y down) under `transform`: a music font's noteheads, text
+    /// the caller shaped. By default each glyph's outline is filled; a
+    /// canvas with glyphs of its own draws the run as it is.
+    fn glyphs(
+        &mut self,
+        transform: Affine,
+        font: &peniko::FontData,
+        size: f32,
+        glyphs: &[crate::render::canvas::glyphs::Glyph],
+        brush: &Brush,
+    ) {
+        crate::render::canvas::glyphs::fill_outlines(self, transform, font, size, glyphs, brush);
+    }
+
     /// Draw one line of text the host's way. False: not handled, and the
     /// caller draws its outlines instead.
     fn text(&mut self, transform: Affine, run: &TextRun) -> bool {
@@ -229,6 +244,14 @@ pub enum Cmd {
         run: TextRun,
         fallback: Recording,
     },
+    /// A glyph run, kept as one (see [`Canvas::glyphs`]).
+    Glyphs {
+        transform: Affine,
+        font: peniko::FontData,
+        size: f32,
+        glyphs: Vec<crate::render::canvas::glyphs::Glyph>,
+        brush: Brush,
+    },
 }
 
 /// A replayable list of canvas calls.
@@ -307,6 +330,13 @@ impl Recording {
                 } => {
                     canvas.text_with_fallback(transform * *t, run, fallback, transform);
                 }
+                Cmd::Glyphs {
+                    transform: t,
+                    font,
+                    size,
+                    glyphs,
+                    brush,
+                } => canvas.glyphs(transform * *t, font, *size, glyphs, brush),
             }
         }
     }
@@ -450,6 +480,23 @@ impl Canvas for Recording {
             fallback: outlines,
         });
     }
+
+    fn glyphs(
+        &mut self,
+        transform: Affine,
+        font: &peniko::FontData,
+        size: f32,
+        glyphs: &[crate::render::canvas::glyphs::Glyph],
+        brush: &Brush,
+    ) {
+        self.cmds.push(Cmd::Glyphs {
+            transform,
+            font: font.clone(),
+            size,
+            glyphs: glyphs.to_vec(),
+            brush: brush.clone(),
+        });
+    }
 }
 
 /// Counts calls and throws them away — for timing the paint path without a
@@ -475,6 +522,27 @@ impl Canvas for Tally {
         self.layers += 1;
     }
     fn pop(&mut self) {}
+    // Counted as what they are, not built into paths first: a tally
+    // measures the caller, not path building.
+    fn fill_rounded(&mut self, _: Affine, _: &Brush, _: Option<Affine>, _: &RoundedRect) {
+        self.fills += 1;
+    }
+    fn stroke_rounded(&mut self, _: Affine, _: &Stroke, _: &Brush, _: &RoundedRect) {
+        self.strokes += 1;
+    }
+    fn push_clip_rounded(&mut self, _: Affine, _: &RoundedRect) {
+        self.layers += 1;
+    }
+    fn glyphs(
+        &mut self,
+        _: Affine,
+        _: &peniko::FontData,
+        _: f32,
+        _: &[crate::render::canvas::glyphs::Glyph],
+        _: &Brush,
+    ) {
+        self.fills += 1;
+    }
 }
 
 #[cfg(feature = "host-scene")]
@@ -528,6 +596,32 @@ mod host_scene_impl {
         }
         fn pop(&mut self) {
             self.0.pop_layer();
+        }
+        fn glyphs(
+            &mut self,
+            transform: Affine,
+            font: &peniko::FontData,
+            size: f32,
+            glyphs: &[crate::render::canvas::glyphs::Glyph],
+            brush: &Brush,
+        ) {
+            self.0.draw_glyphs(
+                font,
+                size,
+                false,
+                &[],
+                kurbo::Vec2::ZERO,
+                Fill::NonZero,
+                paint(brush),
+                1.0,
+                transform,
+                None,
+                glyphs.iter().map(|g| anyrender::Glyph {
+                    id: g.id,
+                    x: g.x,
+                    y: g.y,
+                }),
+            );
         }
         fn fill_rounded(
             &mut self,

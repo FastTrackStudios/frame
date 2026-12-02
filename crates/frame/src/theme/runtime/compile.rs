@@ -274,7 +274,9 @@ impl Theme {
             });
         }
         let tokens = resolve_tokens(&scene, &mode, &mut diags);
-        let expanded = crate::theme::runtime::expand::expand(&scene, &mut diags);
+        let inlined = crate::theme::runtime::lets::inline(&scene, &schema, &mut diags);
+        let expanded =
+            crate::theme::runtime::expand::expand(inlined.as_ref().unwrap_or(&scene), &mut diags);
 
         let mut roles = HashMap::new();
         for &page in expanded.scene.pages() {

@@ -50,6 +50,7 @@ repository = "https://github.com/FastTrackStudios/frame"
 # provides one of; back to a tag at architect's next release. A Frame
 # consumer repeats the [patch] tables below.
 [workspace.dependencies]
+unicode-segmentation = "1.13"
 anyrender = "0.14"
 anyrender_vello = "0.15"
 anyrender_svg = "0.15"

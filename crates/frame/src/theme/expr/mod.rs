@@ -317,3 +317,71 @@ impl Expr {
         }
     }
 }
+
+/// Source that parses back to the same expression: every operation
+/// bracketed, so nothing depends on precedence.
+impl std::fmt::Display for Expr {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Expr::Lit(v) => match v {
+                Value::Missing => f.write_str("missing"),
+                Value::Num(n) if *n < 0.0 => write!(f, "(-{})", -n),
+                Value::Num(n) => write!(f, "{n}"),
+                Value::Bool(b) => write!(f, "{b}"),
+                Value::Color(c) => f.write_str(&c.to_hex()),
+                Value::Text(t) => {
+                    f.write_str("\"")?;
+                    for ch in t.chars() {
+                        match ch {
+                            '"' => f.write_str("\\\"")?,
+                            '\\' => f.write_str("\\\\")?,
+                            '\n' => f.write_str("\\n")?,
+                            '\t' => f.write_str("\\t")?,
+                            c => write!(f, "{c}")?,
+                        }
+                    }
+                    f.write_str("\"")
+                }
+            },
+            Expr::W => f.write_str("w"),
+            Expr::H => f.write_str("h"),
+            Expr::PW => f.write_str("pw"),
+            Expr::PH => f.write_str("ph"),
+            Expr::Token(t) => write!(f, "${t}"),
+            Expr::Field(Field::Name(n)) => f.write_str(n),
+            // Resolved fields have no source; never printed by the compiler.
+            Expr::Field(Field::Slot(_)) => f.write_str("missing"),
+            Expr::Unary(UnOp::Neg, a) => write!(f, "(-{a})"),
+            Expr::Unary(UnOp::Not, a) => write!(f, "(!{a})"),
+            Expr::Binary(op, a, b) => {
+                let op = match op {
+                    BinOp::Add => "+",
+                    BinOp::Sub => "-",
+                    BinOp::Mul => "*",
+                    BinOp::Div => "/",
+                    BinOp::Rem => "%",
+                    BinOp::Eq => "==",
+                    BinOp::Ne => "!=",
+                    BinOp::Lt => "<",
+                    BinOp::Le => "<=",
+                    BinOp::Gt => ">",
+                    BinOp::Ge => ">=",
+                    BinOp::And => "&&",
+                    BinOp::Or => "||",
+                };
+                write!(f, "({a} {op} {b})")
+            }
+            Expr::Cond(c, a, b) => write!(f, "({c} ? {a} : {b})"),
+            Expr::Call(func, args) => {
+                write!(f, "{}(", func.name())?;
+                for (i, a) in args.iter().enumerate() {
+                    if i > 0 {
+                        f.write_str(", ")?;
+                    }
+                    write!(f, "{a}")?;
+                }
+                f.write_str(")")
+            }
+        }
+    }
+}

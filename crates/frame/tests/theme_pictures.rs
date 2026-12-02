@@ -140,7 +140,8 @@ fn rounded(rec: &Recording) -> Recording {
             | Cmd::StrokeRect { transform, .. }
             | Cmd::PushClip { transform, .. }
             | Cmd::PushClipRect { transform, .. }
-            | Cmd::PushOpacity { transform, .. } => r(transform),
+            | Cmd::PushOpacity { transform, .. }
+            | Cmd::Glyphs { transform, .. } => r(transform),
             Cmd::Text {
                 transform,
                 fallback,

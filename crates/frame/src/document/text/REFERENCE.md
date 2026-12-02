@@ -175,6 +175,10 @@ Optional paint keys:
 - `kind` is `DropShadow`, `InnerShadow`, `LayerBlur` or `BackgroundBlur`.
 - `kind`, `color` and `radius` are required. `offset_x`, `offset_y` and `spread` default to `0`, and `visible` defaults to `true`.
 
+## Named values (themes)
+
+`<Let name="band_h" value="h >= 58 ? 24 : min(24, max(h - 2, 1))" />` inside a `Page`, `Frame`, `Group` or `Component` names an expression for that element's subtree: bindings and arguments below read it by bare name (`bind:y="band_y + (band_h - btn_h) / 2"`), as if it were written out there. Lets of an element apply in order, each reading the ones before it and its ancestors'. A let may read tokens, the box (`w`, `h`), host fields and, in a component, `arg.*`; not `pw`/`ph` (they are the bound node's parent's). Its name cannot be a host field's or a built-in's. It draws nothing.
+
 ## Components and instances (themes)
 
 A `<Component>` is a control drawn once; an `<Instance of="name">` places

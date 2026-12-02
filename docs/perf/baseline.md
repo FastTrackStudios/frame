@@ -183,3 +183,37 @@ load as above, best of 10:
 to 8,192, then it starts again). The other rows are unchanged. A page's
 layouts are now forgotten all at once past 4,096 sizes a role, where they
 grew without bound: a hugging chip makes one per distinct name.
+
+## One page over a host's rows: `Batch`
+
+`Theme::batch(role)` keeps a role's instances for the host: per instance
+its values, size, transform and last recording; `set` marks one instance
+only when the page reads the field in its record pass and the value
+changed; `paint` culls to a viewport, records what is marked and replays
+the rest. The MIDI editor's 10,000 notes as a batch, a 1,600 px view of
+about 170 of them, into a `Tally` (which now counts rounded rectangles
+without building their paths):
+
+| What | Time | Allocations |
+|---|---:|---:|
+| `Theme::record` of every note (the host's way until now) | 4.2 ms | 2.0 a note |
+| Batch, first paint of the ~170 in view | 0.16 ms | 513 |
+| Batch, a steady frame | 10.6 µs | **0** |
+| Batch, one note selected, the frame after | 11.5 µs | 2 |
+
+`just bench --check` bounds the steady frame at 0 allocations.
+
+## A virtualised list (#63)
+
+`ListLayout` (row heights in a prefix-sum index, sticky headers),
+`Selection` (click and keys) and `List` (the rows in view painted, each
+row's commands kept by its key and values). 100,000 rows, a section header
+every 50, a 900 px view, into a `Tally`:
+
+| What | Time | Allocations |
+|---|---:|---:|
+| First paint (about 40 rows recorded) | 1.3 ms | 11,333 |
+| A steady frame | 2.2 µs | **0** |
+| Scrolled one row a frame (one row recorded each) | 24 µs | 259 |
+
+`just bench --check` bounds the steady frame at 0 allocations.

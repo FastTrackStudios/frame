@@ -770,6 +770,14 @@ pub struct Node {
     #[facet(default)]
     pub args: Vec<Arg>,
 
+    /// Named values for this element's subtree (`<Let name="band_h"
+    /// value="…" />` in markup): a theme's bindings below read them by bare
+    /// name, as if the expression were written there. In order; each may
+    /// read the ones before it and its ancestors'.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[facet(default)]
+    pub lets: Vec<Arg>,
+
     pub source: Option<SourceRef>,
 }
 
@@ -876,6 +884,7 @@ impl Node {
             bind: Vec::new(),
             of: None,
             args: Vec::new(),
+            lets: Vec::new(),
             source: None,
         }
     }

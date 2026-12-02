@@ -195,6 +195,18 @@ impl<C: Canvas + ?Sized> Canvas for OneClip<'_, C> {
         self.inner.handles_text()
     }
 
+    fn glyphs(
+        &mut self,
+        transform: Affine,
+        font: &peniko::FontData,
+        size: f32,
+        glyphs: &[crate::render::canvas::Glyph],
+        brush: &peniko::Brush,
+    ) {
+        self.settle();
+        self.inner.glyphs(transform, font, size, glyphs, brush);
+    }
+
     fn text(&mut self, transform: Affine, run: &crate::render::canvas::TextRun) -> bool {
         self.settle();
         self.inner.text(transform, run)
@@ -887,6 +899,7 @@ impl Theme {
                         size,
                         parent,
                         fields,
+                        font: &plan.font,
                     })
                     .num();
                 if let Some(k) = k {
