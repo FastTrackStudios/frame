@@ -16,6 +16,12 @@ pub trait Scope {
     }
     /// A field's value; [`Value::Missing`] for one the host has no data for.
     fn field(&self, slot: u32) -> Value;
+    /// How wide `text` sets at `size` px and `weight` in the theme's font
+    /// (`text_width(…)`); `None` where there is no font to ask.
+    fn text_width(&self, text: &str, size: f64, weight: Option<f64>) -> Option<f64> {
+        let _ = (text, size, weight);
+        None
+    }
 }
 
 /// The empty scope: what constants are folded against.
@@ -69,6 +75,17 @@ impl Expr {
                 .map(|a| a.eval(scope))
                 .find(|v| !v.is_missing())
                 .unwrap_or(Value::Missing),
+            Expr::Call(Func::TextWidth, args) => {
+                let text = args.first().and_then(|a| a.eval(scope).as_text());
+                let size = args.get(1).and_then(|a| a.eval(scope).num());
+                let weight = args.get(2).and_then(|a| a.eval(scope).num());
+                match (text, size) {
+                    (Some(t), Some(s)) => scope
+                        .text_width(&t, s, weight)
+                        .map_or(Value::Missing, Value::Num),
+                    _ => Value::Missing,
+                }
+            }
             Expr::Call(f, args) => {
                 let vals: Vec<Value> = args.iter().map(|a| a.eval(scope)).collect();
                 f.apply(&vals)

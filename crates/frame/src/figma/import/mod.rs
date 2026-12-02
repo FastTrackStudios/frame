@@ -651,6 +651,8 @@ fn text_data(raw: &Value) -> TextData {
         text_case,
         align: crate::document::proto::TextAlign::default(),
         runs: Vec::new(),
+        hug: false,
+        truncate: None,
     }
 }
 

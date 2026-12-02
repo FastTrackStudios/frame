@@ -423,6 +423,29 @@ pub struct TextData {
     pub text_case: TextCase,
     pub align: TextAlign,
     pub runs: Vec<TextRun>,
+    /// Its width is its text's, on one line (`hug` in markup): an
+    /// auto-layout row around it grows and shrinks with the characters.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[facet(default)]
+    pub hug: bool,
+    /// Where text wider than its box is cut, an ellipsis in its place
+    /// (`truncate="end"`); `None` lets it run past the box.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[facet(default)]
+    pub truncate: Option<TextTruncate>,
+}
+
+/// Which part of a text too wide for its box gives way to `…`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, Facet)]
+#[repr(u8)]
+pub enum TextTruncate {
+    /// `A long track na…`
+    #[default]
+    End,
+    /// `A long…name`: both ends kept (file names).
+    Middle,
+    /// `…ong track name`
+    Start,
 }
 
 impl Default for TextData {
@@ -439,6 +462,8 @@ impl Default for TextData {
             text_case: TextCase::Original,
             align: TextAlign::Left,
             runs: Vec::new(),
+            hug: false,
+            truncate: None,
         }
     }
 }

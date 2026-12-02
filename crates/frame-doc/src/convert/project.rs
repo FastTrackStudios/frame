@@ -577,6 +577,8 @@ fn text_from(d: &fc::TextData) -> v1::TextData {
             TextAlignH::Justified => v1::TextAlign::Justified,
         },
         runs: Vec::new(),
+        hug: false,
+        truncate: None,
     }
 }
 

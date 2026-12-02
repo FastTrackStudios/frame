@@ -26,6 +26,12 @@
 //!   `arg:*` attributes are what the theme tells the host about filling
 //!   it (`<Frame name="%wave" arg:ink="$item.wave" />`): [`Theme::slot_list`]
 //!   and [`Theme::record_slots`] hand them over, evaluated ([`Slot`]).
+//! - **Text sized to its characters** — `<Text hug>` is as wide as its
+//!   text for each instance, and an auto-layout frame with `hug` around it
+//!   grows with it: [`Theme::measure`] gives the host the size an
+//!   instance takes (a chip as wide as its name). `truncate="end"` cuts a
+//!   text wider than its box with `…`; `text_width(s, size)` measures in a
+//!   binding.
 //! - **Components** — a control drawn once (`<Component name="button"
 //!   arg:on="false">`, its parts reading `arg.on`) and placed by name
 //!   (`<Instance name="@mute" of="button" arg:on="track.mute">`). Placed

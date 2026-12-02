@@ -47,6 +47,7 @@ funcs! {
     Lower = "lower", 1, 1;
     Fmt = "fmt", 1, 2;
     Len = "len", 1, 1;
+    TextWidth = "text_width", 2, 3;
     If = "if", 3, 3;
     Or = "or", 1, usize::MAX;
     Arc = "arc", 5, 5;
@@ -203,6 +204,8 @@ impl Func {
                     None => format!("{x}"),
                 })
             })()),
+            // Measured by the scope (it has the font): see `Scope::text_width`.
+            Func::TextWidth => Value::Missing,
             Func::Len => num(t(0).map(|s| s.chars().count() as f64)),
             Func::If => match a.first().and_then(Value::truthy) {
                 Some(true) => a.get(1).cloned().unwrap_or(Value::Missing),

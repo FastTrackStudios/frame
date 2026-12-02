@@ -152,6 +152,9 @@ pub(crate) struct Role {
     /// Each host slot's arguments, in the order written: tokens inlined,
     /// fields resolved, constants folded.
     pub(crate) slot_args: HashMap<NodeId, Vec<(String, Expr)>>,
+    /// Text nodes whose width is their characters' (`hug`), children
+    /// before parents.
+    pub(crate) hugs: Vec<NodeId>,
     /// Layouts by size, built on first use.
     pub(crate) plans: Mutex<HashMap<PlanKey, Arc<Plan>>>,
 }
@@ -161,7 +164,7 @@ pub struct Theme {
     pub(crate) source: Arc<Scene>,
     pub(crate) mode: String,
     pub(crate) schema: Schema,
-    pub(crate) font: Font,
+    pub(crate) font: Arc<Font>,
     pub(crate) roles: HashMap<String, Role>,
     pub(crate) tokens: BTreeMap<String, Value>,
     /// Whether record units' pictures are kept and replayed
@@ -302,7 +305,7 @@ impl Theme {
         if !diags.is_empty() {
             return Err(diags);
         }
-        let font = Font::default().for_scene(&scene).into_owned();
+        let font = Arc::new(Font::default().for_scene(&scene).into_owned());
         Ok(Theme {
             source: scene,
             mode,
@@ -614,12 +617,23 @@ fn compile_role(
         }
         prepare(node, binds.iter().filter(|b| b.node == id));
     }
+    let hugs = scene
+        .walk(root)
+        .into_iter()
+        .rev()
+        .filter(|id| {
+            scene
+                .node(*id)
+                .is_some_and(|n| matches!(&n.kind, NodeKind::Text(t) if t.hug))
+        })
+        .collect();
     Some(Role {
         scene,
         root,
         authored,
         binds,
         slot_args,
+        hugs,
         plans: Mutex::new(HashMap::new()),
     })
 }

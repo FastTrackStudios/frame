@@ -4,7 +4,7 @@
 use crate::document::proto::{
     AlignSelf, BlendMode, BooleanOp, Color, CrossAxisAlign, Effect, MainAxisAlign, MaskKind, Paint,
     PaintKind, ResizeX, ResizeY, StrokeAlign, StrokeCap, StrokeJoin, TextAlign, TextCase, TextRun,
-    Transform,
+    TextTruncate, Transform,
 };
 use serde::Serialize;
 use serde::de::DeserializeOwned;
@@ -141,6 +141,7 @@ keywords! {
     MaskKind: [Alpha, Vector, Luminance];
     TextCase: [Original, Upper, Lower, Title, SmallCaps, SmallCapsForced];
     TextAlign: [Left, Center, Right, Justified];
+    TextTruncate: [End, Middle, Start];
     MainAxisAlign: [Start, Center, End, SpaceBetween];
     CrossAxisAlign: [Start, Center, End, Baseline];
     AlignSelf: [Start, Center, End, Stretch];

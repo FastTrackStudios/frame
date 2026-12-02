@@ -20,6 +20,12 @@ fmt:
 bench *ARGS:
     cargo run --release --example theme_bench -- {{ARGS}}
 
+# Studio's theme packs (FTS, and the Ableton and Pro Tools packs at Studio's
+# pins) load and draw on this commit. FRAME_COMPAT_OUT=<dir> also writes each
+# page's recording digest, to compare two commits.
+compat STUDIO:
+    scripts/compat.sh {{STUDIO}}
+
 # `frame` (core) depends on no architect, vox, Dioxus or figcraft crate.
 boundary:
     scripts/check-core-boundary.sh

@@ -6,8 +6,8 @@ use std::collections::{BTreeMap, HashMap};
 use crate::document::proto::{
     AlignSelf, Asset, AssetId, AutoLayout, Bind, BlendMode, BooleanOp, CornerRadii, CrossAxisAlign,
     LayoutDirection, MainAxisAlign, MaskKind, Node, NodeId, NodeKind, ResizeX, ResizeY, Scene,
-    SourceRef, StrokeAlign, StrokeCap, StrokeJoin, TextAlign, TextCase, TextData, Variable,
-    Variables,
+    SourceRef, StrokeAlign, StrokeCap, StrokeJoin, TextAlign, TextCase, TextData, TextTruncate,
+    Variable, Variables,
 };
 use serde_json::Value;
 
@@ -936,6 +936,9 @@ fn text_data(el: &El, at: &Attrs<'_>) -> Result<TextData> {
     if let Some(v) = at.convert("runs", runs_from_json)? {
         t.runs = v;
     }
+    // On a text, `hug` is its width from its characters (one line).
+    t.hug = at.bool("hug")?.unwrap_or(false);
+    t.truncate = at.keyword::<TextTruncate>("truncate")?;
     Ok(t)
 }
 
@@ -1091,7 +1094,12 @@ fn apply_common(at: &Attrs<'_>, n: &mut Node) -> Result<()> {
             n.layout = Some(l);
         }
         None => {
-            if let Some(name) = LAYOUT_ATTRS.iter().find(|a| at.get(a).is_some()) {
+            let text = matches!(n.kind, NodeKind::Text(_));
+            if let Some(name) = LAYOUT_ATTRS
+                .iter()
+                .filter(|a| !(text && **a == "hug"))
+                .find(|a| at.get(a).is_some())
+            {
                 return at.err(
                     at.map[name],
                     "only applies to auto-layout containers — add layout=\"row\" or layout=\"column\" to this element",

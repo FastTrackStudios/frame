@@ -22,6 +22,7 @@
 //! luminance(c)                                         WCAG's, over linear channels: mid-grey is 0.22
 //! ink(bg[, dark, light])                               legible text on a ground
 //! upper(s) lower(s) fmt(x[, decimals]) len(s)          text (`+` joins text)
+//! text_width(s, size[, weight])                       how wide `s` sets in the theme's font, px
 //! if(c, a, b) or(a, b, …)                              choice
 //! arc(cx, cy, r, start, sweep)                         path data: an arc, degrees clockwise from twelve
 //! ```
@@ -118,6 +119,9 @@ pub struct Refs {
     pub fields: BTreeSet<String>,
     /// Resolved field slots.
     pub slots: BTreeSet<u32>,
+    /// It measures text (`text_width`): evaluated where the font is, never
+    /// folded to a constant without it.
+    pub measure: bool,
 }
 
 impl Expr {
@@ -185,6 +189,7 @@ impl Expr {
             Expr::Field(Field::Slot(s)) => {
                 r.slots.insert(*s);
             }
+            Expr::Call(Func::TextWidth, _) => r.measure = true,
             _ => {}
         });
         r
@@ -279,7 +284,12 @@ impl Expr {
     #[must_use]
     pub fn fold(self) -> Expr {
         let refs = self.refs();
-        if !refs.size && refs.tokens.is_empty() && refs.fields.is_empty() && refs.slots.is_empty() {
+        if !refs.size
+            && !refs.measure
+            && refs.tokens.is_empty()
+            && refs.fields.is_empty()
+            && refs.slots.is_empty()
+        {
             return Expr::Lit(self.eval(&eval::Nothing));
         }
         match self {

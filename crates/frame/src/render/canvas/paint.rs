@@ -231,13 +231,32 @@ pub fn paint_filtered(
                 style_runs,
                 width,
                 align,
+                truncate,
                 ..
             } => {
                 if !keep(*node_id) || text.is_empty() {
                     continue;
                 }
+                let plain = style_runs.is_empty() && !text.contains('\n');
+                // Too wide for its box: cut, an ellipsis in its place. The
+                // box less the pixel the text is set in from each side.
+                let cut: Option<String> = match truncate {
+                    Some(how) if plain => {
+                        let whole = cased(text, text_case);
+                        match font.fit(spec, &whole, *font_size, *letter_spacing, width - 2.0, *how)
+                        {
+                            std::borrow::Cow::Owned(s) => Some(s),
+                            std::borrow::Cow::Borrowed(_) => None,
+                        }
+                    }
+                    _ => None,
+                };
+                let text: &str = cut.as_deref().unwrap_or(text);
+                if text.is_empty() {
+                    continue;
+                }
                 // One plain line: the host may draw it itself.
-                let run = (style_runs.is_empty() && !text.contains('\n')).then(|| TextRun {
+                let run = plain.then(|| TextRun {
                     text: cased(text, text_case),
                     left: x + 1.0,
                     top: y + 1.0,

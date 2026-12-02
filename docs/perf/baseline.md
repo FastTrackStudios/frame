@@ -165,3 +165,21 @@ counts, so they hold on a busy machine. Lower them in the change that earns
 it. It is not in CI yet (a release build of the example on the hosted
 runner): say so in a PR that claims a figure, with the table before and
 after.
+
+## Sizing a page to its text
+
+`<Text hug>` and `hug` frames are laid out for each instance's text, and
+`Theme::measure` gives the host the size: a chip is as wide as its name
+(Studio estimated 6 px a character). Measured on a band of 1,000 chord
+chips (`benches/pack/band.frame`, 24 names repeating), same machine and
+load as above, best of 10:
+
+| What | Before the width cache | After |
+|---|---:|---:|
+| Measure a chip for its name | 3.9 µs, 89 allocations | 0.23 µs, 6 |
+| Record a chip at its measured width | 5.7 µs, 89 | 0.78 µs, 6 |
+
+`Font` keeps each width it measures (by spec, size, spacing and text; up
+to 8,192, then it starts again). The other rows are unchanged. A page's
+layouts are now forgotten all at once past 4,096 sizes a role, where they
+grew without bound: a hugging chip makes one per distinct name.

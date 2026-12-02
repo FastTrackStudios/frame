@@ -343,6 +343,8 @@ pub enum PaintPrimitive {
         /// The text box width, for alignment.
         width: f64,
         align: TextAlignment,
+        /// Cut to `width` with an ellipsis (one plain line only).
+        truncate: Option<crate::document::proto::TextTruncate>,
         /// Shadows and glows that follow the glyph outlines (drop shadows,
         /// inner shadows and the emission [`EffectKind::Glow`]). Figma
         /// imports draw text effects from their exported outlines instead,
