@@ -899,6 +899,7 @@ impl Theme {
                         size,
                         parent,
                         fields,
+                        font: &plan.font,
                     })
                     .num();
                 if let Some(k) = k {
