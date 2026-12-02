@@ -178,8 +178,9 @@ pub(crate) struct Unit {
     pub(crate) inner: Vec<usize>,
     /// Bindings on its ancestors that hide or move it.
     pub(crate) outer: Vec<usize>,
-    /// `scale` bindings on its ancestors, outermost first: they scale the
-    /// whole unit about each ancestor's origin.
+    /// `scale` and `opacity` bindings on its ancestors, outermost first:
+    /// they scale the whole unit about each ancestor's origin, or fade it
+    /// as one.
     pub(crate) scalers: Vec<usize>,
 }
 
@@ -309,9 +310,12 @@ impl Plan {
                 continue;
             }
             // Placed (or, inset, a clip that reveals its children): the subtree.
+            // Faded with children: the subtree too, composited as one.
+            let parent = scene.node(id).is_some_and(|n| !n.children.is_empty());
             let places = by_node[&id].iter().any(|&i| {
                 matches!(binds[i].prop, Prop::Visible | Prop::X | Prop::Y)
                     || binds[i].prop.is_inset()
+                    || (binds[i].prop == Prop::Opacity && parent)
             });
             if places {
                 // Absorbs any node-only units already chosen inside it.
@@ -370,7 +374,10 @@ impl Plan {
             let mut found: Vec<usize> = binds
                 .iter()
                 .enumerate()
-                .filter(|(_, b)| matches!(b.prop, Prop::Scale | Prop::ScaleX | Prop::ScaleY))
+                .filter(|(_, b)| {
+                    matches!(b.prop, Prop::Scale | Prop::ScaleX | Prop::ScaleY)
+                        || (b.prop == Prop::Opacity && b.class != Class::Size)
+                })
                 .filter(|(_, b)| b.node != node && inside(node, b.node))
                 .map(|(i, _)| i)
                 .collect();

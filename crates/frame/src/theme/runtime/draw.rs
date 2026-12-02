@@ -768,6 +768,8 @@ impl Theme {
         // The moves applied, by the span they moved: a scale pivots on
         // where its node ended up, not where it was laid out.
         let mut moves: Vec<((u32, u32), f64, f64)> = Vec::new();
+        // Nodes with children whose opacity is bound: span, opacity, node.
+        let mut fades: Vec<((u32, u32), f64, NodeId)> = Vec::new();
         for &i in &unit.inner {
             let b = &r.binds[i];
             let parent = plan.parents.get(&b.node).copied().unwrap_or(size);
@@ -802,6 +804,14 @@ impl Theme {
                         }
                     }
                 }
+                // A node with children fades with them, as one layer
+                // (below): overlapping children do not show through each
+                // other, as they would each faded alone.
+                Prop::Opacity if has_children(r, b.node) => {
+                    if let Some(k) = v.num() {
+                        fades.push((span, k.clamp(0.0, 1.0), b.node));
+                    }
+                }
                 _ => {
                     for p in &mut prims {
                         if owner(p) == b.node {
@@ -810,6 +820,15 @@ impl Theme {
                     }
                 }
             }
+        }
+        for (span, opacity, node) in fades {
+            let (Some(first), Some(last)) = (
+                prims.iter().position(|p| within(plan, owner(p), span)),
+                prims.iter().rposition(|p| within(plan, owner(p), span)),
+            ) else {
+                continue;
+            };
+            layer(&mut prims, first..last + 1, opacity, node);
         }
         // Scaled nodes: their primitives wrapped in a group that scales
         // about the node's laid-out origin.
@@ -871,6 +890,23 @@ impl Theme {
         for &i in unit.scalers.iter().rev() {
             let b = &r.binds[i];
             let parent = plan.parents.get(&b.node).copied().unwrap_or(size);
+            if b.prop == Prop::Opacity {
+                // Faded by an ancestor painted elsewhere (a meter moving
+                // in a muted strip): this unit fades as that one does.
+                let k = b
+                    .expr
+                    .eval(&InstanceScope {
+                        size,
+                        parent,
+                        fields,
+                    })
+                    .num();
+                if let Some(k) = k {
+                    let all = 0..prims.len();
+                    layer(&mut prims, all, k.clamp(0.0, 1.0), b.node);
+                }
+                continue;
+            }
             let Some(k) = b
                 .expr
                 .eval(&InstanceScope {
@@ -1028,6 +1064,77 @@ fn offset(r: &Role, plan: &Plan, b: &Bound, to: f64) -> f64 {
         .and_then(|p| plan.boxes.get(&p))
         .map_or(0.0, pick);
     origin + to - laid
+}
+
+fn has_children(r: &Role, id: NodeId) -> bool {
+    r.scene.node(id).is_some_and(|n| !n.children.is_empty())
+}
+
+/// How far past its primitives' boxes a fading layer reaches: room for a
+/// stroke, a glow, a part scaled or turned about its origin.
+const LAYER_MARGIN: f64 = 32.0;
+
+/// Wrap `prims[range]` in a layer composited at `opacity`, over the box
+/// of everything in it. Nothing at full opacity: no layer is worth its
+/// cost.
+fn layer(
+    prims: &mut Vec<PaintPrimitive>,
+    range: std::ops::Range<usize>,
+    opacity: f64,
+    node: NodeId,
+) {
+    if (opacity - 1.0).abs() <= 1e-6 {
+        return;
+    }
+    let bounds = prims[range.clone()]
+        .iter()
+        .filter_map(|p| match p {
+            PaintPrimitive::Rect {
+                x,
+                y,
+                width,
+                height,
+                ..
+            }
+            | PaintPrimitive::Path {
+                x,
+                y,
+                width,
+                height,
+                ..
+            } => Some(Rect::new(*x, *y, x + width, y + height)),
+            PaintPrimitive::Text {
+                x,
+                y,
+                width,
+                font_size,
+                line_height,
+                ..
+            } => Some(Rect::new(
+                *x,
+                *y,
+                x + width,
+                y + line_height.unwrap_or(font_size * 1.2),
+            )),
+            _ => None,
+        })
+        .reduce(|a, b| a.union(b));
+    let Some(b) = bounds.map(|b| b.inflate(LAYER_MARGIN, LAYER_MARGIN)) else {
+        return;
+    };
+    prims.insert(range.end, PaintPrimitive::LayerEnd { node_id: node });
+    prims.insert(
+        range.start,
+        PaintPrimitive::LayerStart {
+            node_id: node,
+            x: b.x0,
+            y: b.y0,
+            width: b.width(),
+            height: b.height(),
+            blend: BlendMix::Normal,
+            opacity,
+        },
+    );
 }
 
 fn within(plan: &Plan, id: NodeId, span: (u32, u32)) -> bool {
