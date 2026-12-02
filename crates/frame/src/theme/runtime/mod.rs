@@ -80,6 +80,7 @@ mod layer;
 mod layout;
 mod lets;
 mod list;
+mod node_map;
 mod plan;
 mod schema;
 

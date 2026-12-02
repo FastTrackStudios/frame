@@ -15,7 +15,8 @@
 //! The result is written back into a copy of the scene as plain absolute
 //! geometry (auto layout cleared), so the renderer only paints.
 
-use std::collections::HashMap;
+
+use crate::theme::runtime::node_map::NodeMap;
 
 use crate::document::proto::{
     AutoLayout, CrossAxisAlign, LayoutDirection, MainAxisAlign, NodeId, ResizeX, ResizeY, Scene,
@@ -67,11 +68,11 @@ pub(crate) fn lay_out(
     binds: &[Bound],
     hugs: &[(NodeId, f64)],
     font: &crate::render::canvas::Font,
-) -> HashMap<NodeId, (f64, f64)> {
+) -> NodeMap<(f64, f64)> {
     // What hugs takes its content's size first, children before parents;
     // then everything is placed top-down from the instance's box. What is
     // inside a hugging frame follows it from the size it was drawn at.
-    let mut drawn = HashMap::new();
+    let mut drawn: NodeMap<(f64, f64)> = NodeMap::default();
     for (id, size) in hugged(scene, root, hugs) {
         if let Some(n) = scene.node_mut(id) {
             drawn.insert(id, (n.size.width, n.size.height));
@@ -79,11 +80,11 @@ pub(crate) fn lay_out(
             n.size.height = size.1;
         }
     }
-    let mut by_node: HashMap<NodeId, Vec<&Bound>> = HashMap::new();
+    let mut by_node: NodeMap<Vec<&Bound>> = Default::default();
     for b in binds.iter().filter(|b| b.class == Class::Size) {
         by_node.entry(b.node).or_default().push(b);
     }
-    let mut parents = HashMap::new();
+    let mut parents: NodeMap<(f64, f64)> = NodeMap::default();
     let mut cx = Cx {
         scene,
         size,
@@ -105,9 +106,9 @@ struct Cx<'a, 'b> {
     layout: &'a [(u32, Value)],
     font: &'a crate::render::canvas::Font,
     /// A hugging node's size as drawn (its `size` is now its content's).
-    drawn: HashMap<NodeId, (f64, f64)>,
-    by_node: HashMap<NodeId, Vec<&'b Bound>>,
-    parents: &'a mut HashMap<NodeId, (f64, f64)>,
+    drawn: NodeMap<(f64, f64)>,
+    by_node: NodeMap<Vec<&'b Bound>>,
+    parents: &'a mut NodeMap<(f64, f64)>,
 }
 
 impl Cx<'_, '_> {

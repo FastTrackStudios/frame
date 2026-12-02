@@ -15,7 +15,9 @@
 //! [`Theme::record`]: crate::theme::runtime::Theme::record
 //! [`Theme::live`]: crate::theme::runtime::Theme::live
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
+
+use crate::theme::runtime::node_map::{NodeMap, NodeSet};
 
 use crate::document::proto::{NodeId, Scene};
 use crate::render::canvas::{Font, Recording, paint_filtered};
@@ -31,11 +33,11 @@ pub(crate) type PlanKey = (u64, u64, Vec<u64>);
 
 pub(crate) struct Plan {
     /// Each node's pre-order span `[start, end)` within the role.
-    pub(crate) order: HashMap<NodeId, (u32, u32)>,
+    pub(crate) order: NodeMap<(u32, u32)>,
     /// Each node's parent's laid-out size (`pw`, `ph`).
-    pub(crate) parents: HashMap<NodeId, (f64, f64)>,
+    pub(crate) parents: NodeMap<(f64, f64)>,
     /// Each node's laid-out box, instance-local.
-    pub(crate) boxes: HashMap<NodeId, LayoutBox>,
+    pub(crate) boxes: NodeMap<LayoutBox>,
     pub(crate) record: Vec<Seg>,
     pub(crate) live: Vec<Unit>,
     pub(crate) targets: Vec<Target>,
@@ -207,10 +209,10 @@ impl Plan {
         let mut scene: Scene = role.scene.clone();
         let parents = lay_out(&mut scene, role.root, size, layout, &role.binds, hugs, font);
         let prims = crate::render::build_scene_primitives(&scene, role.root);
-        let boxes = crate::render::build_scene_layout_boxes(&scene, role.root);
+        let boxes: NodeMap<LayoutBox> = crate::render::build_scene_layout_boxes(&scene, role.root).into_iter().collect();
 
         // Pre-order spans.
-        let mut order = HashMap::new();
+        let mut order = Default::default();
         number(&scene, role.root, &mut 0, &mut order);
         let span = |id: NodeId| order.get(&id).copied().unwrap_or((u32::MAX, u32::MAX));
         let inside = |id: NodeId, of: NodeId| {
@@ -222,7 +224,7 @@ impl Plan {
         // Which nodes are units, and of which kind. Pre-order, so an outer
         // unit is chosen before anything inside it.
         let binds = &role.binds;
-        let mut by_node: HashMap<NodeId, Vec<usize>> = HashMap::new();
+        let mut by_node: NodeMap<Vec<usize>> = Default::default();
         for (i, b) in binds
             .iter()
             .enumerate()
@@ -247,7 +249,7 @@ impl Plan {
         // — a knob's centre cap over its face that lights on hover — would
         // end up under it. Such a node is painted live too, and so is
         // whatever then follows it.
-        let mut extent: HashMap<NodeId, kurbo::Rect> = HashMap::new();
+        let mut extent: NodeMap<kurbo::Rect> = Default::default();
         for id in scene.walk(role.root).into_iter().rev() {
             let own = boxes
                 .get(&id)
@@ -448,9 +450,9 @@ impl Plan {
         slot_at.sort_unstable();
         let mut next_slot = 0;
         let mut record = Vec::new();
-        let mut run: HashSet<NodeId> = HashSet::new();
+        let mut run: NodeSet = Default::default();
         let mut i = 0;
-        let flush = |run: &mut HashSet<NodeId>, record: &mut Vec<Seg>| {
+        let flush = |run: &mut NodeSet, record: &mut Vec<Seg>| {
             if run.is_empty() {
                 return;
             }
@@ -524,7 +526,7 @@ impl Plan {
     }
 }
 
-fn number(scene: &Scene, id: NodeId, next: &mut u32, out: &mut HashMap<NodeId, (u32, u32)>) {
+fn number(scene: &Scene, id: NodeId, next: &mut u32, out: &mut NodeMap<(u32, u32)>) {
     let start = *next;
     *next += 1;
     if let Some(n) = scene.node(id) {
