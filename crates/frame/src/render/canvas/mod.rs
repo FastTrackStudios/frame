@@ -19,7 +19,7 @@ pub mod text;
 #[cfg(feature = "host-scene")]
 pub use canvas::AnyRender;
 pub use canvas::{Canvas, CanvasExt, Cmd, Recording, Tally, TextAlign, TextCut, TextRun};
-pub use scaled::{Lin, Scaled, mark_slot};
+pub use scaled::{Lin, LinN, Lowered, Scaled, mark_slot};
 pub use glyphs::Glyph;
 pub use paint::{node_of, paint_filtered, paint_primitives};
 pub use text::Font;

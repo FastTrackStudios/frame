@@ -63,13 +63,21 @@ pub const INPUTS: usize = 4;
 
 /// A number as a function of the inputs: `a + Σ k[i]·input[i]`.
 #[derive(Debug, Clone, Copy, PartialEq)]
-struct LinN {
-    a: f64,
-    k: [f64; INPUTS],
+pub struct LinN {
+    pub a: f64,
+    pub k: [f64; INPUTS],
 }
 
 impl LinN {
-    fn at(&self, inputs: &[f64]) -> f64 {
+    /// Whether it's the same at any inputs.
+    #[must_use]
+    pub fn constant(&self) -> bool {
+        self.k.iter().all(|k| *k == 0.0)
+    }
+
+    /// The number at `inputs`.
+    #[must_use]
+    pub fn at(&self, inputs: &[f64]) -> f64 {
         self.a + self.k.iter().zip(inputs).map(|(k, x)| k * x).sum::<f64>()
     }
 }
@@ -199,6 +207,111 @@ impl Scaled {
     }
 }
 
+/// A call of a fitted page with each of its numbers as a function of the
+/// inputs ([`Scaled::lowered`]): what a host that draws many instances of
+/// the page (on a GPU, one instance a item) evaluates for each instance
+/// itself. Paths keep their segments; each point is a pair of numbers.
+#[derive(Debug, Clone)]
+pub enum Lowered<'a> {
+    Fill { transform: [LinN; 6], rule: Fill, brush: &'a Brush, brush_transform: Option<[LinN; 6]>, shape: &'a BezPath, points: Vec<[LinN; 2]> },
+    Stroke { transform: [LinN; 6], style: &'a Stroke, width: LinN, brush: &'a Brush, shape: &'a BezPath, points: Vec<[LinN; 2]> },
+    PushClip { transform: [LinN; 6], shape: &'a BezPath, points: Vec<[LinN; 2]> },
+    /// A layer at `alpha`; a slot's mark ([`mark_slot`]) is one at a negative alpha.
+    PushOpacity { transform: [LinN; 6], alpha: f32, shape: &'a BezPath, points: Vec<[LinN; 2]> },
+    Pop,
+    /// A rounded rect's edges (x0, y0, x1, y1) and radii (top left, top
+    /// right, bottom right, bottom left).
+    FillRect { transform: [LinN; 6], brush: &'a Brush, brush_transform: Option<[LinN; 6]>, rect: [LinN; 8] },
+    StrokeRect { transform: [LinN; 6], style: &'a Stroke, width: LinN, brush: &'a Brush, rect: [LinN; 8] },
+    PushClipRect { transform: [LinN; 6], rect: [LinN; 8] },
+    /// A line of text in its box (left, top, width).
+    Text { transform: [LinN; 6], run: &'a TextRun, left: LinN, top: LinN, width: LinN },
+    Glyphs { transform: [LinN; 6], cmd: &'a Cmd, positions: Vec<[LinN; 2]> },
+}
+
+impl Lowered<'_> {
+    /// Whether this is a slot's mark ([`mark_slot`]): the slot is drawn here.
+    #[must_use]
+    pub fn is_slot(&self) -> bool {
+        matches!(self, Lowered::PushOpacity { alpha, .. } if *alpha == SLOT_MARK)
+    }
+}
+
+impl Scaled {
+    /// Each call with its numbers as functions of the inputs, in order
+    /// ([`Lowered`]).
+    #[must_use]
+    pub fn lowered(&self) -> Vec<Lowered<'_>> {
+        let mut numbers = self.numbers.iter().copied();
+        let mut next = || numbers.next().unwrap_or(LinN { a: 0.0, k: [0.0; INPUTS] });
+        let affine = |next: &mut dyn FnMut() -> LinN| [next(), next(), next(), next(), next(), next()];
+        let points = |path: &BezPath, next: &mut dyn FnMut() -> LinN| {
+            let mut out = Vec::new();
+            for el in path.elements() {
+                let count = match el {
+                    PathEl::MoveTo(_) | PathEl::LineTo(_) => 1,
+                    PathEl::QuadTo(..) => 2,
+                    PathEl::CurveTo(..) => 3,
+                    PathEl::ClosePath => 0,
+                };
+                for _ in 0..count {
+                    out.push([next(), next()]);
+                }
+            }
+            out
+        };
+        let rounded = |next: &mut dyn FnMut() -> LinN| [next(), next(), next(), next(), next(), next(), next(), next()];
+        self.template
+            .iter()
+            .map(|cmd| match cmd {
+                Cmd::Fill { rule, brush, brush_transform, shape, .. } => {
+                    let transform = affine(&mut next);
+                    let brush_transform = brush_transform.map(|_| affine(&mut next));
+                    Lowered::Fill { transform, rule: *rule, brush, brush_transform, shape, points: points(shape, &mut next) }
+                }
+                Cmd::Stroke { style, brush, shape, .. } => {
+                    let transform = affine(&mut next);
+                    let width = next();
+                    Lowered::Stroke { transform, style, width, brush, shape, points: points(shape, &mut next) }
+                }
+                Cmd::PushClip { shape, .. } => {
+                    let transform = affine(&mut next);
+                    Lowered::PushClip { transform, shape, points: points(shape, &mut next) }
+                }
+                Cmd::PushOpacity { alpha, shape, .. } => {
+                    let transform = affine(&mut next);
+                    Lowered::PushOpacity { transform, alpha: *alpha, shape, points: points(shape, &mut next) }
+                }
+                Cmd::Pop => Lowered::Pop,
+                Cmd::FillRect { brush, brush_transform, .. } => {
+                    let transform = affine(&mut next);
+                    let brush_transform = brush_transform.map(|_| affine(&mut next));
+                    Lowered::FillRect { transform, brush, brush_transform, rect: rounded(&mut next) }
+                }
+                Cmd::StrokeRect { style, brush, .. } => {
+                    let transform = affine(&mut next);
+                    let width = next();
+                    Lowered::StrokeRect { transform, style, width, brush, rect: rounded(&mut next) }
+                }
+                Cmd::PushClipRect { .. } => {
+                    let transform = affine(&mut next);
+                    Lowered::PushClipRect { transform, rect: rounded(&mut next) }
+                }
+                Cmd::Text { run, .. } => {
+                    let transform = affine(&mut next);
+                    let (left, top, width) = (next(), next(), next());
+                    Lowered::Text { transform, run, left, top, width }
+                }
+                Cmd::Glyphs { glyphs, .. } => {
+                    let transform = affine(&mut next);
+                    let positions = glyphs.iter().map(|_| [next(), next()]).collect();
+                    Lowered::Glyphs { transform, cmd, positions }
+                }
+            })
+            .collect()
+    }
+}
+
 /// `run` with its text `from` (whole, or as it reads uncut) as `to`.
 fn renamed(run: &TextRun, from: &str, to: &str) -> TextRun {
     let mut run = run.clone();
@@ -227,15 +340,15 @@ fn text(canvas: &mut (impl Canvas + ?Sized), transform: Affine, run: &TextRun, f
         || crate::render::font_book::FontSpec { family: run.family.clone(), weight: run.weight, ..Default::default() },
         |cut| cut.spec.clone(),
     );
-    let line: std::borrow::Cow<'_, str> = match &run.cut {
-        Some(cut) => font.fit(&spec, &cut.whole, run.size, run.letter_spacing, run.width - 2.0, cut.how),
-        None => std::borrow::Cow::Borrowed(run.text.as_str()),
+    let line: Arc<str> = match &run.cut {
+        Some(cut) => font.fit_cached(&spec, &cut.whole, run.size, run.letter_spacing, run.width - 2.0, cut.how),
+        None => Arc::from(run.text.as_str()),
     };
     if line.is_empty() {
         return;
     }
     if canvas.handles_text() {
-        let run = TextRun { text: line.clone().into_owned(), ..run.clone() };
+        let run = TextRun { text: line.to_string(), ..run.clone() };
         if canvas.text(transform, &run) {
             return;
         }
@@ -246,7 +359,7 @@ fn text(canvas: &mut (impl Canvas + ?Sized), transform: Affine, run: &TextRun, f
         TextAlign::Center => ((run.width - laid.width) / 2.0).max(0.0),
         TextAlign::Right => (run.width - laid.width).max(0.0),
     };
-    let at = transform * Affine::translate((run.left + dx, run.top + font.ascent_of(&spec, run.size)));
+    let at = transform * Affine::translate((run.left + dx, run.top + font.ascent_cached(&spec, run.size)));
     canvas.fill(at, Fill::NonZero, &Brush::Solid(run.color), None, &laid.path);
 }
 

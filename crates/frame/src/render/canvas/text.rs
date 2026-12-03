@@ -38,9 +38,18 @@ pub struct Font {
     /// Lines laid out, by their text, face, size and spacing
     /// ([`Font::line_cached`]).
     lines: Arc<Lines>,
+    fits: Arc<Fits>,
+    ascents: Arc<Ascents>,
 }
 
 type Lines = Mutex<HashMap<(String, u64, u64, u64), Arc<Line>>>;
+
+/// Text cut to a width, by its whole text, face, size, spacing, the width
+/// (to a quarter pixel) and the rule ([`Font::fit_cached`]).
+type Fits = Mutex<HashMap<(String, u64, u64, u64, u64, u8), Arc<str>>>;
+
+/// A face's ascent by its face and size ([`Font::ascent_cached`]).
+type Ascents = Mutex<HashMap<(u64, u64), f64>>;
 
 /// How many lines [`Font::line_cached`] keeps before it starts again.
 const LINES_CAP: usize = 4096;
@@ -88,6 +97,8 @@ impl Font {
             cache: Arc::new(Mutex::new(HashMap::new())),
             widths: Arc::new(Mutex::new(HashMap::new())),
             lines: Arc::new(Mutex::new(HashMap::new())),
+            fits: Arc::new(Mutex::new(HashMap::new())),
+            ascents: Arc::new(Mutex::new(HashMap::new())),
         }
     }
 
@@ -108,6 +119,8 @@ impl Font {
                 // Another book sets text differently.
                 widths: Arc::new(Mutex::new(HashMap::new())),
                 lines: Arc::new(Mutex::new(HashMap::new())),
+                fits: Arc::new(Mutex::new(HashMap::new())),
+                ascents: Arc::new(Mutex::new(HashMap::new())),
             }),
         }
     }
@@ -227,6 +240,49 @@ impl Font {
         self.line_of(&spec_of(weight), text, size, spacing)
     }
 
+    /// A number for a face, as the caches key it.
+    fn face_key(spec: &FontSpec) -> u64 {
+        use std::hash::{Hash as _, Hasher as _};
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        spec.family.hash(&mut h);
+        spec.weight.map(f64::to_bits).hash(&mut h);
+        spec.style.hash(&mut h);
+        spec.width.map(f64::to_bits).hash(&mut h);
+        h.finish()
+    }
+
+    /// [`Font::fit`], kept by the width to a quarter pixel: a name drawn
+    /// again at its width (every frame) is cut once.
+    #[must_use]
+    pub fn fit_cached(&self, spec: &FontSpec, text: &str, size: f64, spacing: f64, max: f64, how: crate::document::proto::TextTruncate) -> Arc<str> {
+        let key = (text.to_owned(), Self::face_key(spec), size.to_bits(), spacing.to_bits(), ((max * 4.0).round() as i64) as u64, how as u8);
+        if let Some(hit) = self.fits.lock().ok().and_then(|fits| fits.get(&key).cloned()) {
+            return hit;
+        }
+        let cut: Arc<str> = Arc::from(self.fit(spec, text, size, spacing, (max * 4.0).round() / 4.0, how).as_ref());
+        if let Ok(mut fits) = self.fits.lock() {
+            if fits.len() >= LINES_CAP * 4 {
+                fits.clear();
+            }
+            fits.insert(key, cut.clone());
+        }
+        cut
+    }
+
+    /// [`Font::ascent_of`], kept by face and size.
+    #[must_use]
+    pub fn ascent_cached(&self, spec: &FontSpec, size: f64) -> f64 {
+        let key = (Self::face_key(spec), size.to_bits());
+        if let Some(hit) = self.ascents.lock().ok().and_then(|ascents| ascents.get(&key).copied()) {
+            return hit;
+        }
+        let ascent = self.ascent_of(spec, size);
+        if let Ok(mut ascents) = self.ascents.lock() {
+            ascents.insert(key, ascent);
+        }
+        ascent
+    }
+
     /// [`Font::line_of`], kept: a line drawn again (an item's name each
     /// frame) is laid out once.
     #[must_use]
@@ -276,6 +332,31 @@ impl Font {
             pen_x += face.advance(gid, size) + spacing;
         }
         Line { path, width: pen_x }
+    }
+
+    /// [`Font::line_of`] glyph by glyph: each glyph's key (its face, id,
+    /// size and variation: the same key is the same outline), where its pen
+    /// is, and its outline at the origin; and the line's width. What a host
+    /// that draws text from an atlas of glyphs places.
+    #[must_use]
+    pub fn glyphs_of(&self, spec: &FontSpec, text: &str, size: f64, spacing: f64) -> (Vec<(u64, f64, Arc<BezPath>)>, f64) {
+        let chain = self.book.chain(&spec.query());
+        let mut glyphs = Vec::new();
+        let mut pen_x = 0.0;
+        for ch in text.chars().filter(|c| *c != '\n') {
+            let Some((face, gid)) = chain.pick(ch) else {
+                continue;
+            };
+            if let Some(glyph) = self.glyph(face, gid, size) {
+                let mut h = std::collections::hash_map::DefaultHasher::new();
+                (face.face.id(), gid.to_u32(), (size * 64.0).round() as u32).hash(&mut h);
+                face.coords.hash(&mut h);
+                (face.synthetic_bold, face.synthetic_italic).hash(&mut h);
+                glyphs.push((h.finish(), pen_x, glyph));
+            }
+            pen_x += face.advance(gid, size) + spacing;
+        }
+        (glyphs, pen_x)
     }
 
     fn glyph(&self, face: &Resolved, gid: skrifa::GlyphId, size: f64) -> Option<Arc<BezPath>> {
