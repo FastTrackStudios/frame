@@ -154,6 +154,19 @@ pub struct TextRun {
     pub family: Option<String>,
     pub letter_spacing: f64,
     pub color: Color,
+    /// The whole text and how it gives way, when the line was cut to its
+    /// box (`truncate`): what a host drawing the line at another width
+    /// ([`super::scaled::Scaled`]) cuts again. `text` is the cut it has now.
+    pub cut: Option<TextCut>,
+}
+
+/// A line's whole text, the rule it's cut to its box by, and the face it's
+/// set in.
+#[derive(Debug, Clone, PartialEq)]
+pub struct TextCut {
+    pub whole: String,
+    pub how: crate::document::proto::TextTruncate,
+    pub spec: crate::render::font_book::FontSpec,
 }
 
 /// Where a line sits in its box.
@@ -284,7 +297,16 @@ impl Recording {
     /// own (host space ← recording space).
     pub fn replay(&self, canvas: &mut (impl Canvas + ?Sized), transform: Affine) {
         for cmd in &self.cmds {
-            match cmd {
+            cmd.replay(canvas, transform);
+        }
+    }
+}
+
+impl Cmd {
+    /// This call made on `canvas`, `transform` applied on top of its own.
+    pub fn replay(&self, canvas: &mut (impl Canvas + ?Sized), transform: Affine) {
+        {
+            match self {
                 Cmd::Fill {
                     transform: t,
                     rule,
@@ -340,7 +362,9 @@ impl Recording {
             }
         }
     }
+}
 
+impl Recording {
     /// The bounding box of everything drawn, in recording space.
     #[must_use]
     pub fn bounds(&self) -> Option<Rect> {

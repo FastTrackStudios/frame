@@ -13,11 +13,13 @@
 pub mod canvas;
 pub mod glyphs;
 pub mod paint;
+pub mod scaled;
 pub mod text;
 
 #[cfg(feature = "host-scene")]
 pub use canvas::AnyRender;
-pub use canvas::{Canvas, CanvasExt, Cmd, Recording, Tally, TextAlign, TextRun};
+pub use canvas::{Canvas, CanvasExt, Cmd, Recording, Tally, TextAlign, TextCut, TextRun};
+pub use scaled::{Lin, Scaled};
 pub use glyphs::Glyph;
 pub use paint::{node_of, paint_filtered, paint_primitives};
 pub use text::Font;

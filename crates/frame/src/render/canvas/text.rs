@@ -35,7 +35,15 @@ pub struct Font {
     book: Cow<'static, FontBook>,
     cache: Arc<Cache>,
     widths: Arc<Widths>,
+    /// Lines laid out, by their text, face, size and spacing
+    /// ([`Font::line_cached`]).
+    lines: Arc<Lines>,
 }
+
+type Lines = Mutex<HashMap<(String, u64, u64, u64), Arc<Line>>>;
+
+/// How many lines [`Font::line_cached`] keeps before it starts again.
+const LINES_CAP: usize = 4096;
 
 impl std::fmt::Debug for Font {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -79,6 +87,7 @@ impl Font {
             book,
             cache: Arc::new(Mutex::new(HashMap::new())),
             widths: Arc::new(Mutex::new(HashMap::new())),
+            lines: Arc::new(Mutex::new(HashMap::new())),
         }
     }
 
@@ -98,6 +107,7 @@ impl Font {
                 cache: self.cache.clone(),
                 // Another book sets text differently.
                 widths: Arc::new(Mutex::new(HashMap::new())),
+                lines: Arc::new(Mutex::new(HashMap::new())),
             }),
         }
     }
@@ -215,6 +225,33 @@ impl Font {
     #[must_use]
     pub fn line(&self, text: &str, size: f64, spacing: f64, weight: f64) -> Line {
         self.line_of(&spec_of(weight), text, size, spacing)
+    }
+
+    /// [`Font::line_of`], kept: a line drawn again (an item's name each
+    /// frame) is laid out once.
+    #[must_use]
+    pub fn line_cached(&self, spec: &FontSpec, text: &str, size: f64, spacing: f64) -> Arc<Line> {
+        let face = {
+            use std::hash::{Hash as _, Hasher as _};
+            let mut h = std::collections::hash_map::DefaultHasher::new();
+            spec.family.hash(&mut h);
+            spec.weight.map(f64::to_bits).hash(&mut h);
+            spec.style.hash(&mut h);
+            spec.width.map(f64::to_bits).hash(&mut h);
+            h.finish()
+        };
+        let key = (text.to_owned(), face, size.to_bits(), spacing.to_bits());
+        if let Some(hit) = self.lines.lock().ok().and_then(|lines| lines.get(&key).cloned()) {
+            return hit;
+        }
+        let line = Arc::new(self.line_of(spec, text, size, spacing));
+        if let Ok(mut lines) = self.lines.lock() {
+            if lines.len() >= LINES_CAP {
+                lines.clear();
+            }
+            lines.insert(key, line.clone());
+        }
+        line
     }
 
     /// `text` set in `spec` as one path, pen from the origin on the

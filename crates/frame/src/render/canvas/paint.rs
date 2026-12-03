@@ -251,6 +251,11 @@ pub fn paint_filtered(
                     }
                     _ => None,
                 };
+                // What a host drawing it at another width cuts again.
+                let refit = match truncate {
+                    Some(how) if plain => Some(crate::render::canvas::canvas::TextCut { whole: cased(text, text_case), how: *how, spec: spec.clone() }),
+                    _ => None,
+                };
                 let text: &str = cut.as_deref().unwrap_or(text);
                 if text.is_empty() {
                     continue;
@@ -271,6 +276,7 @@ pub fn paint_filtered(
                     family: spec.family.clone(),
                     letter_spacing: *letter_spacing,
                     color: color(c),
+                    cut: refit,
                 });
                 if let Some(run) = &run
                     && canvas.handles_text()
