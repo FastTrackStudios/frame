@@ -58,14 +58,31 @@ impl Lin {
 /// How far a fitted number may miss the recording that checks it, pixels.
 const TOLERANCE: f64 = 0.02;
 
-/// A page's recording over a span of sizes ([`Scaled::fit`]).
+/// The most inputs a page can be fitted over ([`Scaled::fit_with`]).
+pub const INPUTS: usize = 4;
+
+/// A number as a function of the inputs: `a + Σ k[i]·input[i]`.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct LinN {
+    a: f64,
+    k: [f64; INPUTS],
+}
+
+impl LinN {
+    fn at(&self, inputs: &[f64]) -> f64 {
+        self.a + self.k.iter().zip(inputs).map(|(k, x)| k * x).sum::<f64>()
+    }
+}
+
+/// A page's recording over a span of sizes ([`Scaled::fit`]), or of any few
+/// inputs ([`Scaled::fit_with`]: its width, height and fades).
 #[derive(Debug, Clone)]
 pub struct Scaled {
     /// The first recording: its structure and every value that isn't a
-    /// number of the size.
+    /// number of the inputs.
     template: Vec<Cmd>,
-    /// Each number in it, in visiting order, as a function of the size.
-    numbers: Arc<[Lin]>,
+    /// Each number in it, in visiting order, as a function of the inputs.
+    numbers: Arc<[LinN]>,
 }
 
 impl Scaled {
@@ -78,7 +95,20 @@ impl Scaled {
     pub fn fit(samples: [((f64, f64), &Recording); 3], check: ((f64, f64), &Recording)) -> Option<Scaled> {
         let [(s0, r0), (s1, r1), (s2, r2)] = samples;
         let (s3, r3) = check;
-        let all = [r0, r1, r2, r3];
+        Scaled::fit_with((&[s0.0, s0.1], r0), &[(&[s1.0, s1.1], r1), (&[s2.0, s2.1], r2)], (&[s3.0, s3.1], r3))
+    }
+
+    /// [`Scaled::fit`] over any few inputs (at most [`INPUTS`]): `base`
+    /// recorded at its inputs; each of `moved` at the base's inputs with
+    /// the one input of its place changed; checked against `check`, at any
+    /// inputs. Each number in the recording solved as `a + Σ k·input`.
+    #[must_use]
+    pub fn fit_with(base: (&[f64], &Recording), moved: &[(&[f64], &Recording)], check: (&[f64], &Recording)) -> Option<Scaled> {
+        let (b, r0) = base;
+        if b.len() > INPUTS || moved.len() != b.len() {
+            return None;
+        }
+        let all: Vec<&Recording> = std::iter::once(r0).chain(moved.iter().map(|(_, r)| *r)).chain(std::iter::once(check.1)).collect();
         if all.iter().any(|r| r.cmds.len() != r0.cmds.len()) {
             return None;
         }
@@ -94,12 +124,26 @@ impl Scaled {
             }
             out
         };
-        let (n0, n1, n2, n3) = (numbers_of(r0), numbers_of(r1), numbers_of(r2), numbers_of(r3));
-        if [n1.len(), n2.len(), n3.len()].iter().any(|len| *len != n0.len()) {
+        let n0 = numbers_of(r0);
+        let ns: Vec<Vec<f64>> = moved.iter().map(|(_, r)| numbers_of(r)).collect();
+        let nc = numbers_of(check.1);
+        if ns.iter().map(Vec::len).chain(std::iter::once(nc.len())).any(|len| len != n0.len()) {
             return None;
         }
-        let numbers: Vec<Lin> = (0..n0.len()).map(|i| Lin::fit((n0[i], n1[i], n2[i]), (s0, s1, s2))).collect();
-        if numbers.iter().zip(&n3).any(|(lin, seen)| (lin.at(s3) - seen).abs() > TOLERANCE) {
+        let numbers: Vec<LinN> = (0..n0.len())
+            .map(|i| {
+                let mut k = [0.0; INPUTS];
+                for (d, ((inputs, _), n)) in moved.iter().zip(&ns).enumerate() {
+                    let step = inputs[d] - b[d];
+                    let slope = if step.abs() > f64::EPSILON { (n[i] - n0[i]) / step } else { 0.0 };
+                    // Constant where it didn't move: exactly, so it stays bit-equal.
+                    k[d] = if slope.abs() < 1e-9 { 0.0 } else { slope };
+                }
+                let a = n0[i] - k.iter().zip(b).map(|(k, x)| k * x).sum::<f64>();
+                LinN { a, k }
+            })
+            .collect();
+        if numbers.iter().zip(&nc).any(|(lin, seen)| (lin.at(check.0) - seen).abs() > TOLERANCE) {
             return None;
         }
         Some(Scaled { template: r0.cmds.clone(), numbers: numbers.into() })
@@ -127,7 +171,15 @@ impl Scaled {
     /// number in order: what a host draws into its slots each frame, in
     /// its place among the page's drawing.
     pub fn replay_with<C: Canvas + ?Sized>(&self, canvas: &mut C, transform: Affine, size: (f64, f64), font: &Font, slot: &mut impl FnMut(&mut C, usize)) {
-        let mut next = self.numbers.iter().map(|lin| lin.at(size));
+        self.replay_inputs(canvas, transform, &[size.0, size.1], font, None, slot);
+    }
+
+    /// [`Scaled::replay_with`] at `inputs` (those it was fitted over,
+    /// [`Scaled::fit_with`]), each line of text whose whole text is
+    /// `rename.0` drawn as `rename.1` (pages fitted once with a stand-in
+    /// name, drawn for every item with its own).
+    pub fn replay_inputs<C: Canvas + ?Sized>(&self, canvas: &mut C, transform: Affine, inputs: &[f64], font: &Font, rename: Option<(&str, &str)>, slot: &mut impl FnMut(&mut C, usize)) {
+        let mut next = self.numbers.iter().map(|lin| lin.at(inputs));
         let (mut slots, mut marked) = (0, false);
         for cmd in &self.template {
             let cmd = rebuild(cmd, &mut || next.next().unwrap_or(0.0));
@@ -137,11 +189,25 @@ impl Scaled {
                     (slots, marked) = (slots + 1, true);
                 }
                 Cmd::Pop if marked => marked = false,
-                Cmd::Text { transform: t, run, .. } => text(canvas, transform * *t, run, font),
+                Cmd::Text { transform: t, run, .. } => match rename {
+                    Some((from, to)) => text(canvas, transform * *t, &renamed(run, from, to), font),
+                    None => text(canvas, transform * *t, run, font),
+                },
                 cmd => cmd.replay(canvas, transform),
             }
         }
     }
+}
+
+/// `run` with its text `from` (whole, or as it reads uncut) as `to`.
+fn renamed(run: &TextRun, from: &str, to: &str) -> TextRun {
+    let mut run = run.clone();
+    match &mut run.cut {
+        Some(cut) if cut.whole == from => cut.whole = to.to_owned(),
+        None if run.text == from => run.text = to.to_owned(),
+        _ => {}
+    }
+    run
 }
 
 /// The opacity a slot's mark is made with: no layer is ever this.
@@ -432,6 +498,48 @@ mod tests {
         });
         assert_eq!(seen, [(0, 1)], "after the ground, before the button");
         assert_eq!(drawn, page(150.0, 30.0), "and the mark itself drawn as nothing");
+    }
+
+    /// A page with a fade handle `fade` px in from the left, `w × h`, and
+    /// a name cut to its box.
+    fn faded(w: f64, h: f64, fade: f64, name: &str) -> Recording {
+        let mut r = page(w, h);
+        let mut handle = BezPath::new();
+        handle.move_to((0.0, 0.0));
+        handle.line_to((fade, h));
+        r.stroke(Affine::IDENTITY, &Stroke::new(1.0), &Brush::Solid(Color::WHITE), &handle);
+        let spec = crate::render::font_book::FontSpec::default();
+        let cut = Font::default().fit(&spec, name, 11.0, 0.0, w - 10.0, crate::document::proto::TextTruncate::End).into_owned();
+        r.cmds.push(Cmd::Text {
+            transform: Affine::IDENTITY,
+            run: TextRun { text: cut, left: 4.0, top: 2.0, width: w - 8.0, align: TextAlign::Left, size: 11.0, weight: None, family: None, letter_spacing: 0.0, color: Color::WHITE, cut: Some(crate::render::canvas::canvas::TextCut { whole: name.into(), how: crate::document::proto::TextTruncate::End, spec }) },
+            fallback: Recording::new(),
+        });
+        r
+    }
+
+    #[test]
+    fn a_page_fitted_over_its_fades_and_a_stand_in_name_draws_any_item_with_its_own() {
+        let stand_in = "Item";
+        let scaled = Scaled::fit_with(
+            (&[100.0, 40.0, 2.0], &faded(100.0, 40.0, 2.0, stand_in)),
+            &[(&[300.0, 40.0, 2.0], &faded(300.0, 40.0, 2.0, stand_in)), (&[100.0, 80.0, 2.0], &faded(100.0, 80.0, 2.0, stand_in)), (&[100.0, 40.0, 9.0], &faded(100.0, 40.0, 9.0, stand_in))],
+            (&[210.0, 55.0, 5.0], &faded(210.0, 55.0, 5.0, stand_in)),
+        )
+        .expect("fitted over width, height and fade");
+        let mut drawn = Recording::new();
+        let font = Font::default();
+        scaled.replay_inputs(&mut drawn, Affine::IDENTITY, &[150.0, 30.0, 7.0], &font, Some((stand_in, "Snare Top 260906_1808-01")), &mut |_, _| {});
+        let mut want = Recording::new();
+        // Its own page drawn through the same text path: its outlines, cut at 150.
+        Scaled::fit_with(
+            (&[100.0, 40.0, 2.0], &faded(100.0, 40.0, 2.0, "Snare Top 260906_1808-01")),
+            &[(&[300.0, 40.0, 2.0], &faded(300.0, 40.0, 2.0, "Snare Top 260906_1808-01")), (&[100.0, 80.0, 2.0], &faded(100.0, 80.0, 2.0, "Snare Top 260906_1808-01")), (&[100.0, 40.0, 9.0], &faded(100.0, 40.0, 9.0, "Snare Top 260906_1808-01"))],
+            (&[210.0, 55.0, 5.0], &faded(210.0, 55.0, 5.0, "Snare Top 260906_1808-01")),
+        )
+        .expect("its own")
+        .replay_inputs(&mut want, Affine::IDENTITY, &[150.0, 30.0, 7.0], &font, None, &mut |_, _| {});
+        assert_eq!(drawn, want, "the stand-in's page with its name is its own page");
     }
 
     #[test]
