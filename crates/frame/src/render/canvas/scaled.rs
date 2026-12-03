@@ -119,15 +119,39 @@ impl Scaled {
     /// The page drawn at `size` into `canvas` under `transform`, its lines
     /// of text set in `font` (cut again for the width they're drawn at).
     pub fn replay_at(&self, canvas: &mut (impl Canvas + ?Sized), transform: Affine, size: (f64, f64), font: &Font) {
+        self.replay_with(canvas, transform, size, font, &mut |_, _| {});
+    }
+
+    /// [`Scaled::replay_at`], `slot` called where each slot mark
+    /// ([`mark_slot`], made while the samples were recorded) was, with its
+    /// number in order: what a host draws into its slots each frame, in
+    /// its place among the page's drawing.
+    pub fn replay_with<C: Canvas + ?Sized>(&self, canvas: &mut C, transform: Affine, size: (f64, f64), font: &Font, slot: &mut impl FnMut(&mut C, usize)) {
         let mut next = self.numbers.iter().map(|lin| lin.at(size));
+        let (mut slots, mut marked) = (0, false);
         for cmd in &self.template {
             let cmd = rebuild(cmd, &mut || next.next().unwrap_or(0.0));
             match &cmd {
+                Cmd::PushOpacity { alpha, .. } if *alpha == SLOT_MARK => {
+                    slot(canvas, slots);
+                    (slots, marked) = (slots + 1, true);
+                }
+                Cmd::Pop if marked => marked = false,
                 Cmd::Text { transform: t, run, .. } => text(canvas, transform * *t, run, font),
                 cmd => cmd.replay(canvas, transform),
             }
         }
     }
+}
+
+/// The opacity a slot's mark is made with: no layer is ever this.
+const SLOT_MARK: f32 = -1.0;
+
+/// Mark where a slot is drawn, in a recording made to be fitted: a host's
+/// slot fill calls it in the slot's place ([`Scaled::replay_with`]).
+pub fn mark_slot(canvas: &mut (impl Canvas + ?Sized)) {
+    canvas.push_opacity(Affine::IDENTITY, SLOT_MARK, &BezPath::new());
+    canvas.pop();
 }
 
 /// One line of text at its box: cut again for its box's width, from the
@@ -390,6 +414,24 @@ mod tests {
         let mut drawn = Recording::new();
         scaled.replay_at(&mut drawn, Affine::IDENTITY, (517.0, 23.0), &Font::default());
         assert_eq!(drawn, page(517.0, 23.0));
+    }
+
+    #[test]
+    fn a_slot_marked_while_recording_is_handed_back_in_its_place() {
+        let marked = |w: f64, h: f64| {
+            let mut r = page(w, h);
+            r.cmds.insert(1, Cmd::Pop);
+            r.cmds.insert(1, Cmd::PushOpacity { transform: Affine::IDENTITY, alpha: SLOT_MARK, shape: BezPath::new() });
+            r
+        };
+        let scaled = Scaled::fit([((100.0, 40.0), &marked(100.0, 40.0)), ((300.0, 40.0), &marked(300.0, 40.0)), ((100.0, 80.0), &marked(100.0, 80.0))], ((200.0, 60.0), &marked(200.0, 60.0))).expect("fitted");
+        let mut drawn = Recording::new();
+        let mut seen = Vec::new();
+        scaled.replay_with(&mut drawn, Affine::IDENTITY, (150.0, 30.0), &Font::default(), &mut |canvas: &mut Recording, n| {
+            seen.push((n, canvas.cmds.len()));
+        });
+        assert_eq!(seen, [(0, 1)], "after the ground, before the button");
+        assert_eq!(drawn, page(150.0, 30.0), "and the mark itself drawn as nothing");
     }
 
     #[test]
