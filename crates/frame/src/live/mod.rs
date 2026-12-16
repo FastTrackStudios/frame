@@ -18,7 +18,10 @@
 #[cfg(feature = "host-scene")]
 mod vectors;
 use std::path::{Path, PathBuf};
-use std::time::{Duration, Instant};
+use std::time::Duration;
+
+// std's clock on a desktop, the page's in a browser.
+use web_time::Instant;
 
 use crate::document::proto::{NodeId, PaintKind, Scene};
 use crate::surface::proto::{Catalog, ParamAddr, ParamValue, Source as Binding, TextValue};
@@ -170,14 +173,14 @@ pub struct LiveSurface {
     dirty: bool,
     time_dependent: bool,
     /// When the last render began, to pace clock-driven redraws.
-    rendered_at: Option<std::time::Instant>,
+    rendered_at: Option<Instant>,
     /// The pace of clock-driven renders.
     clock_frame: std::time::Duration,
     /// Whether motion may run on its own (see [`LiveSurface::set_animate`]).
     animate: bool,
     /// Held still, motion still runs until then after a change, so a
     /// needle's spring finishes its move rather than freezing mid-way.
-    settle_until: Option<std::time::Instant>,
+    settle_until: Option<Instant>,
     error: Option<String>,
     /// Fill the element exactly rather than fit it (pictures).
     stretch: bool,
@@ -264,6 +267,52 @@ impl LiveSurface {
         let markup = markup.into();
         let (surface, cat) = load(&markup, catalog.as_deref())?;
         let stamps = (stamp(&markup), catalog.as_deref().and_then(stamp));
+        Self::made(surface, cat, markup, catalog, stamps)
+    }
+
+    /// A face from its markup's text (a `.frame` file's), the pictures and
+    /// fonts of its sidecar (`assets`, by id: see
+    /// [`crate::document::io::manifest_files`]) and its catalog's text (its
+    /// params' ranges and defaults): no files, for a host that has none to
+    /// open (a browser fetches them). It never reloads.
+    ///
+    /// # Errors
+    /// Markup that doesn't parse, a catalog that doesn't read, or a surface
+    /// with no page.
+    pub fn from_text(
+        markup: &str,
+        assets: std::collections::BTreeMap<
+            crate::document::proto::AssetId,
+            crate::document::proto::Asset,
+        >,
+        catalog: Option<&str>,
+    ) -> Result<Self, String> {
+        let scene = crate::document::text::parse(markup, assets)
+            .map_err(|e| format!("the face's markup: {e}"))?;
+        let cat = match catalog {
+            Some(text) => {
+                serde_json::from_str::<Catalog>(text).map_err(|e| format!("the catalog: {e}"))?
+            }
+            None => Catalog::default(),
+        };
+        Self::made(
+            Surface::from_scene(scene),
+            cat,
+            PathBuf::new(),
+            None,
+            (None, None),
+        )
+    }
+
+    /// The surface running `surface` against `cat`, watching `markup` and
+    /// `catalog` (none, empty: nothing to watch).
+    fn made(
+        surface: Surface,
+        cat: Catalog,
+        markup: PathBuf,
+        catalog: Option<PathBuf>,
+        stamps: (Option<u64>, Option<u64>),
+    ) -> Result<Self, String> {
         let mut me = Self {
             markup,
             catalog_path: catalog,
@@ -594,10 +643,7 @@ impl LiveSurface {
     /// LFO is between frames is still moving.
     #[must_use]
     pub fn is_moving(&self) -> bool {
-        let moving = self.animate
-            || self
-                .settle_until
-                .is_some_and(|at| std::time::Instant::now() < at);
+        let moving = self.animate || self.settle_until.is_some_and(|at| Instant::now() < at);
         self.dirty || (moving && (self.time_dependent || self.rt.animating()))
     }
 
@@ -613,10 +659,7 @@ impl LiveSurface {
         let due = self
             .rendered_at
             .is_none_or(|at| at.elapsed() >= self.clock_frame);
-        let moving = self.animate
-            || self
-                .settle_until
-                .is_some_and(|at| std::time::Instant::now() < at);
+        let moving = self.animate || self.settle_until.is_some_and(|at| Instant::now() < at);
         // A deferred check still out is read by the next render.
         let checking = self.gpu.as_ref().is_some_and(|g| g.stage.checking());
         self.dirty || checking || (moving && due && (self.time_dependent || self.rt.animating()))
@@ -780,7 +823,7 @@ impl LiveSurface {
         if self.responsive {
             self.respond(width, height);
         }
-        self.rendered_at = Some(std::time::Instant::now());
+        self.rendered_at = Some(Instant::now());
         if self.dirty {
             self.settle_until = self.rendered_at.map(|at| at + SETTLE);
         }
@@ -843,7 +886,7 @@ impl LiveSurface {
         height: f64,
         transform: [f64; 6],
     ) {
-        self.rendered_at = Some(std::time::Instant::now());
+        self.rendered_at = Some(Instant::now());
         if self.dirty {
             self.settle_until = self.rendered_at.map(|at| at + SETTLE);
         }
@@ -889,7 +932,7 @@ impl LiveSurface {
         if self.responsive {
             self.respond(width, height);
         }
-        self.rendered_at = Some(std::time::Instant::now());
+        self.rendered_at = Some(Instant::now());
         if self.dirty {
             self.settle_until = self.rendered_at.map(|at| at + SETTLE);
         }

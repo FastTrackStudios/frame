@@ -22,7 +22,7 @@ dsp = []
 embed = ["cpu", "dep:peniko", "dep:skrifa", "render", "runtime"]
 figma = ["dep:base64", "dep:figma-api", "dep:zip"]
 io = ["dep:chrono", "dep:facet-styx", "dep:loro", "dep:zip"]
-live = ["anyrender", "dep:peniko", "dep:vello", "io", "render", "runtime"]
+live = ["anyrender", "dep:peniko", "dep:vello", "dep:web-time", "io", "render", "runtime"]
 nice-plug = ["cpu", "dep:nice-plug-core"]
 render = ["dep:base64", "dep:peniko", "dep:roxmltree", "dep:skrifa", "dep:taffy", "image/gif", "image/jpeg", "image/webp"]
 runtime = ["dep:miniz_oxide"]
@@ -59,6 +59,9 @@ thiserror = { workspace = true }
 uuid = { workspace = true }
 vello = { workspace = true, optional = true }
 vello_cpu = { workspace = true, features = ["std", "u8_pipeline"], optional = true }
+# The live surface's clock: std's on a desktop, the page's in a browser
+# (std::time::Instant::now panics on wasm32).
+web-time = { version = "1", optional = true }
 winit = { workspace = true, optional = true }
 zip = { workspace = true, features = ["deflate"], optional = true }
 
@@ -95,6 +98,11 @@ name = "face_frames"
 path = "examples/face_frames.rs"
 required-features = ["live"]
 
+
+[[test]]
+name = "live_from_text"
+path = "tests/live_from_text.rs"
+required-features = ["live", "host-scene"]
 
 [[test]]
 name = "loro_scene"
@@ -140,3 +148,10 @@ required-features = ["theme"]
 name = "theme_host_bench"
 path = "examples/theme_host_bench.rs"
 required-features = ["theme"]
+
+# In a browser: uuid's randomness from the page (wasm32 has no OS source).
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+uuid = { workspace = true, features = ["js"] }
+# The effects stage validates its shaders with `wgpu::naga`, which wgpu has
+# in a browser only with a wgpu-core backend: WebGL2 (vello's wgpu, the workspace's).
+wgpu = { workspace = true, features = ["webgl", "wgsl"] }

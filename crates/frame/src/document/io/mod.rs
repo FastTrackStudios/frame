@@ -286,6 +286,35 @@ pub fn write_markup<'a>(
     prune(path, &keep)
 }
 
+/// The assets a sidecar's `manifest.json` text lists: each one's id, media
+/// type and file name in the assets folder, for a host that fetches them
+/// (a browser) and hands them to [`crate::live::LiveSurface::from_text`].
+///
+/// # Errors
+/// A manifest that doesn't read, is of a newer format, or names a file
+/// outside its folder.
+pub fn manifest_files(text: &str) -> Result<Vec<(AssetId, String, String)>, String> {
+    let manifest: Manifest =
+        serde_json::from_str(text).map_err(|e| format!("the assets' manifest: {e}"))?;
+    if manifest.format > MANIFEST_FORMAT {
+        return Err(format!(
+            "sidecar format {} (this build reads {MANIFEST_FORMAT})",
+            manifest.format
+        ));
+    }
+    manifest
+        .assets
+        .into_iter()
+        .map(|entry| match plain_name(&entry.file) {
+            true => Ok((entry.id, entry.mime, entry.file)),
+            false => Err(format!(
+                "`{}` isn't a file name in the assets folder",
+                entry.file
+            )),
+        })
+        .collect()
+}
+
 /// The assets in `path`'s sidecar (none when it has no sidecar). Every
 /// file is checked against its content hash.
 ///
