@@ -4,13 +4,15 @@
 //!
 //! - [`Presence`]: how a [`Popover`](crate::surface::proto::ControlKind::Popover)
 //!   fades, waits, and holds still while it is being used.
+//! - [`CurveRef`]: the other edge of a [`Curve`](crate::surface::proto::ControlKind::Curve)'s
+//!   filled region.
 //!
 //! All times are milliseconds.
 
 use facet::Facet;
 use serde::{Deserialize, Serialize};
 
-use super::{BindingIssue, Control, ControlKind};
+use super::{BindingIssue, Control, ControlKind, CurveInput};
 
 pub use crate::motion::proto::Easing;
 
@@ -66,10 +68,53 @@ impl Presence {
     }
 }
 
+/// Another curve over the same axes: with one on a
+/// [`Curve`](ControlKind::Curve) ([`Control::between`]) its `Area` slots fill
+/// the region between the two (a band's dynamic range) instead of down to
+/// the baseline. What is left out is the control's own; without points there
+/// is no region.
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize, Facet)]
+pub struct CurveRef {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[facet(default)]
+    pub provider: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[facet(default)]
+    pub inputs: Vec<CurveInput>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[facet(default)]
+    pub series: Option<String>,
+}
+
+impl CurveRef {
+    /// Another series of the control's own curve.
+    #[must_use]
+    pub fn series(name: impl Into<String>) -> Self {
+        Self {
+            series: Some(name.into()),
+            ..Self::default()
+        }
+    }
+}
+
 impl Control {
+    /// Every curve argument it reads: its own, and those of the curve it
+    /// fills up to.
+    pub fn curve_inputs(&self) -> impl Iterator<Item = &CurveInput> {
+        let own: &[CurveInput] = match &self.kind {
+            ControlKind::Curve { inputs, .. } => inputs,
+            _ => &[],
+        };
+        own.iter()
+            .chain(self.between.iter().flat_map(|b| &b.inputs))
+    }
+
     /// What is wrong with the behaviours added to this control.
     pub(super) fn check_behaviors(&self, issues: &mut Vec<BindingIssue>) {
         let mut wrong = |detail: String| issues.push(BindingIssue::Mismatch { detail });
+        if self.between.is_some() && !matches!(self.kind, ControlKind::Curve { .. }) {
+            wrong("only a curve fills between two curves".into());
+        }
         if let Some(p) = &self.presence {
             if !matches!(self.kind, ControlKind::Popover { .. }) {
                 wrong("only a popover has a presence".into());

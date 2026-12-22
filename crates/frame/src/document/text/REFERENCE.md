@@ -296,6 +296,20 @@ index inside a `Repeat` (and in a popover or menu with a `context`).
 - `leave_delay_ms`, `fade_out_ms`: how it goes. Until it is gone the pointer
   can go onto it and bring it back, for the item it showed.
 
+### Filling between two curves (`between`)
+
+A `Curve`'s `Area` slots fill down to its baseline; with `between` they fill
+up to another curve over the same axes. `between` may name a `provider`,
+`inputs` and a `series`; what it leaves out is the control's own.
+
+```jsx
+<Frame name="Dynamic reach" w=800 h=300 control={{"kind":{"Curve":{"provider":"eq.response","inputs":[{"name":"b1_freq","source":{"Param":{"addr":"eq/b1_freq"}}},{"name":"b1_gain","source":{"Param":{"addr":"eq/b1_gain"}}},{"name":"b1_dyn_range","source":{"Param":{"addr":"eq/b1_dyn_range"}}}],"series":"b1","style":"Line","x":{"Log":{"f_min":20,"f_max":20000}},"y":{"min":-12,"max":12,"curve":"Linear"}}},"slots":[{"role":"Area","node":"…"}],"between":{"series":"b1_dyn"}}}>…</Frame>
+```
+
+`eq.response` draws where a band's gain is now, too: feed it
+`b{n}_live_gain` (a stream: the dB the band's gain is moved by) and read the
+series `b{n}_live` (that band) or `live` (the sum).
+
 ## Motion (animation)
 
 `motion={[…]}` (or one `motion={{…}}`) animates a node. Each motion writes

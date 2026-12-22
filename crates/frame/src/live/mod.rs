@@ -646,7 +646,9 @@ impl LiveSurface {
     #[must_use]
     pub fn is_moving(&self) -> bool {
         let moving = self.animate || self.settle_until.is_some_and(|at| Instant::now() < at);
-        self.dirty || self.transitioning() || (moving && (self.time_dependent || self.rt.animating()))
+        self.dirty
+            || self.transitioning()
+            || (moving && (self.time_dependent || self.rt.animating()))
     }
 
     /// Whether the host should render again: something changed (an edit,

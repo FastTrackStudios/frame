@@ -10,7 +10,7 @@ use facet::Facet;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
-use crate::surface::proto::behavior::Presence;
+use crate::surface::proto::behavior::{CurveRef, Presence};
 use crate::surface::proto::curve::Curve;
 use crate::surface::proto::interact::{
     AddRule, ClickAction, Command, Condition, Interact, MenuItem, Placement, Show, Zoom,
@@ -679,6 +679,10 @@ pub struct Control {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[facet(default)]
     pub presence: Option<Presence>,
+    /// A curve's `Area` slots fill up to this other curve.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[facet(default)]
+    pub between: Option<CurveRef>,
 }
 
 /// 0 VU = −18 dBFS: the digital operating level every VU meter is
@@ -761,6 +765,7 @@ impl Control {
             zoom: None,
             tint: Vec::new(),
             presence: None,
+            between: None,
         }
     }
 
@@ -817,8 +822,8 @@ impl Control {
         }
         let mut out: Vec<&ParamAddr> = Vec::new();
         match &self.kind {
-            ControlKind::Curve { inputs, .. } => {
-                for i in inputs {
+            ControlKind::Curve { .. } => {
+                for i in self.curve_inputs() {
                     if let InputSource::Param { addr } = &i.source {
                         out.push(addr);
                     }
@@ -1007,8 +1012,8 @@ impl Control {
         }
         // Curves and handles carry their own bindings.
         match &self.kind {
-            ControlKind::Curve { inputs, .. } => {
-                for input in inputs {
+            ControlKind::Curve { .. } => {
+                for input in self.curve_inputs() {
                     match &input.source {
                         InputSource::Param { addr } if catalog.param(addr).is_none() => {
                             issues.push(BindingIssue::UnknownParam { addr: addr.clone() });

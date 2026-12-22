@@ -118,6 +118,8 @@ pub fn control_ops(
                     if slot.role == SlotRole::Trace {
                         let dot = (node.stroke.weight * 1.2).max(1.5);
                         plot::line_path(&t.points, w, h, t.style, dot)
+                    } else if let Some(other) = &t.other {
+                        plot::between_path(&t.points, other, w, h)
                     } else {
                         plot::area_path(&t.points, w, h, t.style, t.baseline)
                     }

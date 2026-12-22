@@ -264,3 +264,20 @@ pub fn adsr_params(ns: &str) -> Vec<ParamInfo> {
 pub fn adsr_stream(ns: &str, voices: u8) -> FeedInfo {
     FeedInfo::new(format!("{ns}/voices"), "Voices", FeedKind::adsr(voices)).rate(60.0)
 }
+
+/// `<ns>/b{n}_live` for bands 1..=bands: how far a dynamic band's gain is
+/// moved now, dB (what `viz.eq_graph`'s `dynamics` draws).
+#[must_use]
+pub fn eq_live_streams(ns: &str, bands: usize) -> Vec<FeedInfo> {
+    (1..=bands)
+        .map(|n| {
+            FeedInfo::new(
+                format!("{ns}/b{n}_live"),
+                format!("Band {n} Live Gain"),
+                FeedKind::Scalar {
+                    range: Range::linear(-30.0, 30.0, Unit::Db),
+                },
+            )
+        })
+        .collect()
+}

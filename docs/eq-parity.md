@@ -49,6 +49,7 @@ user would.
 | Conditions, zoom, tint, on/off | `Condition`, `Control::{show_if, zoom, tint}`, slots `On` / `Off` / `Tint`, `ButtonMode::Cycle` | `show_if` hides the node and stops hits on it. `Zoom` sets the y range from a choice param. `Tint` is a colour ramp at a handle's x, a curve's `tint` input or a control's position. |
 | Popovers over time | `Control::presence` (`Presence { hold_ms, ease_ms, enter_delay_ms, fade_in_ms, leave_delay_ms, fade_out_ms, easing }`) | A popover stays put while one of its own controls is dragged and for a while after it was touched, then eases to its anchor. It fades in and out, waits before it comes or goes, and can be caught on its way out. `Runtime::{transitioning, popover_opacity, pointer_left, ui_mark}` tell a host when to draw. |
 | Curves | `eq.response` | Adds 10 shapes (Tilt Shelf, Flat Tilt, All Pass), `b{n}_used`, `b{n}_slope_index` (the wire's 0‥10 slope), `stems` → `b{n}_stem`, and `b{n}_dyn_range` → `b{n}_dyn` |
+| Filling between two curves | `Control::between` (`CurveRef { provider, inputs, series }`) | A curve's `Area` slots fill up to another curve over the same axes instead of down to the baseline. |
 | Lint and library | `design-lint`, `library_proto::Signature` | Templated controls are validated as item 1, and new kinds get their slot rules. Floating controls are skipped for overlap. The signature covers every item of a repeat, plus rule, command and zoom params. |
 | Headless scripts | `frame --script select-handle \| add-on-canvas \| rename-handle \| marquee \| context-handle` | Scripted input goes through the window mapping. The report JSON includes the selection, the open menus and the editing text. |
 
@@ -192,7 +193,7 @@ user would.
 - ❌ Collision shading. It needs a per-bin comparison of two feeds. A curve provider only takes scalars, so it needs feed-array curve inputs (or the engine publishing a collision feed).
 - ✅ Per-band curves: filled to 0 dB and stroked in the band colour. Bypassed and unused bands aren't drawn [frame-general `Repeat` + `tint`].
 - ✅ Stems from the node to 0 dB when |response| > 0.1 dB (`eq.response` `stems`).
-- 🟡 Dynamic range: a dashed curve at gain + range. Dioxus fills a ribbon between the two curves and draws a live curve; frame has no between-curves area style and no live-gain feed.
+- ✅ Dynamic range: a dashed curve at gain + range. With `dynamics`, the region between the band and its reach is filled [frame-general `Control::between`] and the band is drawn where its gain is now, from the feed `<ns>/b{n}_live` [`eq.response`'s `b{n}_live_gain`].
 - ✅ Combined curve in gold (#d4a932, 2 px) with a soft under-stroke and a faint fill to 0 dB.
 - ❌ Model response curve. There is no model feed.
 - ✅ Nodes: a 14 px disc tinted by frequency with a white rim, and a resting halo. Hover brightens the halo, and a selected node has a ring in the band colour. A bypassed node is grey #555 with no curve.

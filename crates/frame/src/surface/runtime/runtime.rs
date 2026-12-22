@@ -29,6 +29,9 @@ use crate::surface::runtime::visual::{ControlState, control_ops, handle_offset};
 #[derive(Debug, Default)]
 struct CurveCache {
     results: HashMap<u64, Arc<Vec<Series>>>,
+    /// Curves reading a stream or the clock: each only its latest, with the
+    /// key it was made for (their inputs hardly ever come back).
+    live: HashMap<u64, (u64, Arc<Vec<Series>>)>,
     evaluations: u64,
 }
 
@@ -594,6 +597,7 @@ impl Runtime {
         Some(Trace {
             points: Arc::new(points),
             style,
+            other: None,
             baseline: baseline(style, y),
             marker: None,
         })
@@ -606,39 +610,72 @@ impl Runtime {
         inputs: &[crate::surface::proto::CurveInput],
         x: &Axis,
     ) -> Option<Arc<Vec<Series>>> {
-        let mut args = CurveInputs::new(x.clone());
-        for input in inputs.iter().filter(|i| i.name != "marker") {
-            let v = match &input.source {
-                InputSource::Param { addr } => self.real(addr),
-                InputSource::Stream { id, channel } => self.stream_value(id, *channel),
-                InputSource::Const { value } => Some(*value),
+        let own = || inputs.iter().filter(|i| i.name != "marker");
+        let read = |source: &InputSource| match source {
+            InputSource::Param { addr } => self.real(addr),
+            InputSource::Stream { id, channel } => self.stream_value(id, *channel),
+            InputSource::Const { value } => Some(*value),
+        };
+        let animated = self.curves.is_animated(provider);
+        // `which`: this curve, whatever its values; `key`: with them.
+        let mut which = std::collections::hash_map::DefaultHasher::new();
+        provider.hash(&mut which);
+        hash_axis(x, &mut which);
+        let mut key = which.clone();
+        let mut live = animated;
+        for input in own() {
+            input.name.hash(&mut key);
+            read(&input.source).map(f64::to_bits).hash(&mut key);
+            live |= matches!(input.source, InputSource::Stream { .. });
+        }
+        if animated {
+            self.clock_s.to_bits().hash(&mut key);
+        }
+        let key = key.finish();
+        let which = live.then(|| {
+            for input in own() {
+                input.name.hash(&mut which);
+                match &input.source {
+                    InputSource::Param { addr } => addr.hash(&mut which),
+                    InputSource::Stream { id, channel } => (id, channel).hash(&mut which),
+                    InputSource::Const { value } => value.to_bits().hash(&mut which),
+                }
+            }
+            which.finish()
+        });
+        {
+            let cache = self.cache();
+            let hit = match which {
+                Some(w) => cache.live.get(&w).filter(|l| l.0 == key).map(|l| &l.1),
+                None => cache.results.get(&key),
             };
-            if let Some(v) = v {
+            if let Some(hit) = hit {
+                return Some(hit.clone());
+            }
+        }
+        let mut args = CurveInputs::new(x.clone());
+        for input in own() {
+            if let Some(v) = read(&input.source) {
                 args.values.insert(input.name.clone(), v);
             }
         }
-        if self.curves.is_animated(provider) {
+        if animated {
             args.values.insert("time".into(), self.clock_s);
-        }
-        let mut h = std::collections::hash_map::DefaultHasher::new();
-        provider.hash(&mut h);
-        for (k, v) in &args.values {
-            k.hash(&mut h);
-            v.to_bits().hash(&mut h);
-        }
-        format!("{x:?}").hash(&mut h);
-        args.samples.hash(&mut h);
-        let key = h.finish();
-        if let Some(hit) = self.cache().results.get(&key) {
-            return Some(hit.clone());
         }
         let series = Arc::new(self.curves.eval(provider, &args)?);
         let mut cache = self.cache();
         cache.evaluations += 1;
-        if cache.results.len() >= CURVE_CACHE_MAX {
-            cache.results.clear();
+        if let Some(w) = which {
+            if cache.live.len() >= CURVE_CACHE_MAX {
+                cache.live.clear();
+            }
+            cache.live.insert(w, (key, series.clone()));
+        } else {
+            if cache.results.len() >= CURVE_CACHE_MAX {
+                cache.results.clear();
+            }
+            cache.results.insert(key, series.clone());
         }
-        cache.results.insert(key, series.clone());
         Some(series)
     }
 
@@ -680,6 +717,22 @@ impl Runtime {
             .iter()
             .map(|(px, py)| (x.to_unit(*px), y.to_unit(*py)))
             .collect();
+        let other = control.between.as_ref().map(|b| {
+            let name = b.provider.as_deref().unwrap_or(provider);
+            let args = if b.inputs.is_empty() {
+                inputs
+            } else {
+                &b.inputs
+            };
+            let all = self.curve_series(name, args, x);
+            let s = all.as_ref().and_then(|a| pick(a, b.series.as_deref()));
+            Arc::new(s.map_or_else(Vec::new, |s| {
+                s.points
+                    .iter()
+                    .map(|(px, py)| (x.to_unit(*px), y.to_unit(*py)))
+                    .collect()
+            }))
+        });
         let marker = inputs.iter().find(|i| i.name == "marker").and_then(|m| {
             let at = match &m.source {
                 InputSource::Param { addr } => self.real(addr),
@@ -693,6 +746,7 @@ impl Runtime {
         Some(Trace {
             points: Arc::new(points),
             style: *style,
+            other,
             baseline: baseline(*style, y),
             marker,
         })
@@ -1545,6 +1599,16 @@ fn baseline(style: PlotStyle, y: &PlotRange) -> f64 {
 }
 
 /// Series `name`, or the first.
+fn hash_axis(x: &Axis, h: &mut impl Hasher) {
+    std::mem::discriminant(x).hash(h);
+    match *x {
+        Axis::Linear { min: a, max: b } | Axis::Log { f_min: a, f_max: b } => {
+            (a.to_bits(), b.to_bits()).hash(h);
+        }
+        Axis::Time { len } => len.hash(h),
+    }
+}
+
 fn pick<'a>(all: &'a [Series], name: Option<&str>) -> Option<&'a Series> {
     match name {
         Some(n) => all.iter().find(|s| s.name == n),

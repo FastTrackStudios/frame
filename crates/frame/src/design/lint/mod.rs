@@ -31,7 +31,7 @@ use std::collections::{BTreeMap, HashMap};
 use crate::document::proto::{Color, Node, NodeId, PaintKind, Scene};
 use crate::render::LayoutBox;
 use crate::surface::proto::{
-    BUILTIN_CURVES, Catalog, Control, ControlKind, MidiMessage, SlotRole, Source,
+    BUILTIN_CURVES, Catalog, Control, ControlKind, CurveInput, MidiMessage, SlotRole, Source,
 };
 use facet::Facet;
 use serde::{Deserialize, Serialize};
@@ -212,7 +212,31 @@ impl Cx<'_> {
         else {
             return;
         };
-        let Some((_, required)) = BUILTIN_CURVES.iter().find(|(name, _)| name == provider) else {
+        self.provider(node, provider, inputs);
+        if let Some(b) = &control.between {
+            let other = b.provider.as_ref().unwrap_or(provider);
+            let args = if b.inputs.is_empty() {
+                inputs
+            } else {
+                &b.inputs
+            };
+            if other != provider || args != inputs {
+                self.provider(node, other, args);
+            }
+            if !control.slots.iter().any(|s| s.role == SlotRole::Area) {
+                self.push(
+                    Severity::Error,
+                    "slot-missing",
+                    node,
+                    "it fills between two curves, with no Area to fill".into(),
+                    "add an Area slot pointing at a child vector".into(),
+                );
+            }
+        }
+    }
+
+    fn provider(&mut self, node: &Node, provider: &str, inputs: &[CurveInput]) {
+        let Some((_, required)) = BUILTIN_CURVES.iter().find(|(name, _)| *name == provider) else {
             let known: Vec<&str> = BUILTIN_CURVES.iter().map(|(n, _)| *n).collect();
             self.push(
                 Severity::Warning,
@@ -226,7 +250,7 @@ impl Cx<'_> {
         let has = |name: &str| inputs.iter().any(|i| i.name == name);
         let mut missing: Vec<&str> = required.iter().copied().filter(|r| !has(r)).collect();
         // An EQ needs at least one band.
-        if *provider == "eq.response"
+        if provider == "eq.response"
             && !inputs
                 .iter()
                 .any(|i| i.name.starts_with('b') && i.name.ends_with("_freq"))

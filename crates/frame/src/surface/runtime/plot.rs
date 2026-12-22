@@ -16,6 +16,9 @@ pub struct Trace {
     /// Unit-space points, sorted by `x`.
     pub points: Arc<Vec<(f64, f64)>>,
     pub style: PlotStyle,
+    /// The other edge of `Area` slots, instead of the baseline (unit
+    /// space, sorted by `x`).
+    pub other: Option<Arc<Vec<(f64, f64)>>>,
     /// Where `Area` slots close to (unit `y`).
     pub baseline: f64,
     /// Where `Marker` slots sit (unit space), if anywhere.
@@ -168,6 +171,46 @@ pub fn area_path(points: &[(f64, f64)], w: f64, h: f64, style: PlotStyle, baseli
             }
             let (xn, _) = px(run[run.len() - 1], w, h);
             let _ = write!(d, "L {xn:.2} {base:.2} Z ");
+        }
+    }
+    d.truncate(d.trim_end().len());
+    d
+}
+
+/// The part of `run` (sorted, finite) within `lo..=hi`, its ends cut there.
+fn cut(run: &[(f64, f64)], lo: f64, hi: f64) -> impl DoubleEndedIterator<Item = (f64, f64)> + '_ {
+    let at = |x: f64| {
+        let i = run.partition_point(|p| p.0 < x).clamp(1, run.len() - 1);
+        let (a, b) = (run[i - 1], run[i]);
+        let span = b.0 - a.0;
+        let k = if span > 0.0 { (x - a.0) / span } else { 0.0 };
+        (x, a.1 + (b.1 - a.1) * k.clamp(0.0, 1.0))
+    };
+    let inner = run.iter().copied().filter(move |p| p.0 > lo && p.0 < hi);
+    std::iter::once(at(lo))
+        .chain(inner)
+        .chain(std::iter::once(at(hi)))
+}
+
+/// The region between two lines, closed, wherever both are drawn.
+#[must_use]
+pub fn between_path(a: &[(f64, f64)], b: &[(f64, f64)], w: f64, h: f64) -> String {
+    let cols = w.max(1.0).ceil() as usize;
+    let (a, b) = (decimate(a, cols), decimate(b, cols));
+    let mut d = String::new();
+    for top in runs(&a).filter(|r| r.len() > 1) {
+        for bottom in runs(&b).filter(|r| r.len() > 1) {
+            let lo = top[0].0.max(bottom[0].0);
+            let hi = top[top.len() - 1].0.min(bottom[bottom.len() - 1].0);
+            if hi <= lo {
+                continue;
+            }
+            let edge = cut(top, lo, hi).chain(cut(bottom, lo, hi).rev());
+            for (i, p) in edge.enumerate() {
+                let (x, y) = px(p, w, h);
+                let _ = write!(d, "{} {x:.2} {y:.2} ", if i == 0 { 'M' } else { 'L' });
+            }
+            d.push_str("Z ");
         }
     }
     d.truncate(d.trim_end().len());

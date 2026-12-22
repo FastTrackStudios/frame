@@ -480,19 +480,11 @@ impl Embed {
     }
 
     fn curve_reads(&self, id: &EntryId) -> bool {
-        self.runtime
-            .surface()
-            .controls
-            .iter()
-            .any(|(n, c)| match &c.kind {
-                ControlKind::Curve { inputs, .. } => {
-                    !self.live.contains(n)
-                        && inputs.iter().any(
-                            |i| matches!(&i.source, InputSource::Stream { id: s, .. } if s == id),
-                        )
-                }
-                _ => false,
-            })
+        self.runtime.surface().controls.iter().any(|(n, c)| {
+            !self.live.contains(n)
+                && c.curve_inputs()
+                    .any(|i| matches!(&i.source, InputSource::Stream { id: s, .. } if s == id))
+        })
     }
 
     /// Flush coalesced edits (call once a frame while a gesture is live).
@@ -758,7 +750,8 @@ fn live_nodes(surface: &Surface) -> HashSet<NodeId> {
                 ..
             })
         ) || matches!(&c.kind, ControlKind::Plot { .. })
-            || matches!(&c.kind, ControlKind::Curve { inputs, .. } if inputs.iter().any(|i| matches!(i.source, InputSource::Stream { .. })));
+            || c.curve_inputs()
+                .any(|i| matches!(i.source, InputSource::Stream { .. }));
         if streamed {
             roots.push(*id);
             roots.extend(c.slots.iter().map(|s| NodeId(s.node)));

@@ -13,7 +13,7 @@
 //!
 //! | provider | inputs | series |
 //! |---|---|---|
-//! | `eq.response` | `b{n}_freq`, `b{n}_gain`, `b{n}_q`, `b{n}_shape`, `b{n}_on`, `b{n}_used`, `b{n}_slope` (dB/oct) or `b{n}_slope_index` (0‥10: 0, 6, 12, 18, 24, 30, 36, 48, 72, 96 dB/oct, brickwall), `b{n}_dyn_range`, `stems`, `sample_rate` | `sum`, then `b1`, `b2`, …; with `stems` on, `b{n}_stem` (the band's node down to 0 dB); with a `b{n}_dyn_range`, `b{n}_dyn` (the curve at gain + range) |
+//! | `eq.response` | `b{n}_freq`, `b{n}_gain`, `b{n}_q`, `b{n}_shape`, `b{n}_on`, `b{n}_used`, `b{n}_slope` (dB/oct) or `b{n}_slope_index` (0‥10: 0, 6, 12, 18, 24, 30, 36, 48, 72, 96 dB/oct, brickwall), `b{n}_dyn_range`, `stems`, `sample_rate` | `sum`, then `b1`, `b2`, …; with `stems` on, `b{n}_stem` (the band's node down to 0 dB); with a `b{n}_dyn_range`, `b{n}_dyn` (the curve at gain + range); with a `b{n}_live_gain` (how far its gain is moved now, dB), `b{n}_live` (the curve there) and, once, `live` (the sum of every band where it is now) |
 //! | `comp.transfer` | `threshold`, `ratio`, `knee`, `makeup` | `transfer`, `unity` |
 //! | `adsr.envelope` | `attack`, `decay`, `sustain` (0..1), `release`, `hold`, `curve`; playheads `v{i}_stage`, `v{i}_pos` | `envelope`, `playheads` |
 //! | `filter.response` | `freq`, `q`, `kind`, `gain`, `slope`, `sample_rate` | `response` |
@@ -504,6 +504,8 @@ pub fn eq_response(inputs: &CurveInputs) -> Vec<Series> {
     let mut out = vec![Series::default()];
     let mut extra = Vec::new();
     let stems = inputs.or("stems", 0.0) >= 0.5;
+    // How far the sum is moved by the bands that are moving.
+    let mut moved: Option<Vec<f64>> = None;
     for n in bands(inputs) {
         let arg = |k: &str| inputs.get(&format!("b{n}_{k}"));
         let on = arg("on").is_none_or(|v| v >= 0.5) && arg("used").is_none_or(|v| v >= 0.5);
@@ -516,6 +518,9 @@ pub fn eq_response(inputs: &CurveInputs) -> Vec<Series> {
             if arg("dyn_range").is_some() {
                 extra.push(Series::new(format!("{name}_dyn"), Vec::new()));
             }
+            if arg("live_gain").is_some() {
+                extra.push(Series::new(format!("{name}_live"), Vec::new()));
+            }
             continue;
         };
         let shape = Shape::from_index(arg("shape").unwrap_or(0.0));
@@ -526,6 +531,19 @@ pub fn eq_response(inputs: &CurveInputs) -> Vec<Series> {
         let pts: Vec<(f64, f64)> = xs.iter().map(|&f| (f, db(f))).collect();
         for (acc, (_, db)) in sum.iter_mut().zip(&pts) {
             *acc += db;
+        }
+        if let Some(by) = arg("live_gain") {
+            let by = if shape.uses_gain() { by } else { 0.0 };
+            let there = eq_band_sections(shape, freq, gain + by, q, slope, sr);
+            let live: Vec<(f64, f64)> = xs
+                .iter()
+                .map(|&f| (f, there.iter().map(|s| s.db_at(f, sr)).sum::<f64>()))
+                .collect();
+            let moved = moved.get_or_insert_with(|| vec![0.0; xs.len()]);
+            for ((m, (_, to)), (_, from)) in moved.iter_mut().zip(&live).zip(&pts) {
+                *m += to - from;
+            }
+            extra.push(Series::new(format!("{name}_live"), live));
         }
         out.push(Series::new(name.clone(), pts));
         if stems {
@@ -550,6 +568,10 @@ pub fn eq_response(inputs: &CurveInputs) -> Vec<Series> {
             };
             extra.push(Series::new(format!("{name}_dyn"), pts));
         }
+    }
+    if let Some(moved) = moved {
+        let live = sum.iter().zip(moved).map(|(s, m)| s + m);
+        extra.push(Series::new("live", xs.iter().copied().zip(live).collect()));
     }
     out[0] = Series::new("sum", xs.iter().copied().zip(sum).collect());
     out.extend(extra);
