@@ -55,6 +55,8 @@ mod draw;
 mod presence;
 // Freehand drawing on a canvas.
 mod drawing;
+// Spectrum peaks to grab.
+mod peaks;
 mod ramp;
 // Vertical ranges over time, and grown by a drag.
 mod zoom;
@@ -163,6 +165,11 @@ pub struct Runtime {
     /// Ranges that ease ([`crate::surface::proto::Zoom::ease_ms`]), and where each is.
     eased: Vec<crate::surface::proto::Zoom>,
     spans: HashMap<ParamAddr, zoom::Span>,
+    /// Canvases whose spectrum's peaks can be grabbed.
+    peakers: Vec<NodeId>,
+    peak_scratch: (Vec<(f64, f64)>, Vec<(f64, f64)>),
+    /// Counts the frames fed.
+    stream_frames: u64,
     /// Canvases that are drawn on.
     drawers: Vec<NodeId>,
     /// Popovers with a presence.
@@ -200,6 +207,12 @@ impl Runtime {
             .filter(|(_, c)| c.presence.is_some())
             .map(|(id, _)| *id)
             .collect();
+        let peakers = surface
+            .controls
+            .iter()
+            .filter(|(_, c)| c.peaks.is_some())
+            .map(|(id, _)| *id)
+            .collect();
         let drawers = surface
             .controls
             .iter()
@@ -226,6 +239,9 @@ impl Runtime {
             curves: CurveRegistry::builtin(),
             fits: crate::surface::runtime::fit::FitRegistry::builtin(),
             drawers,
+            peakers,
+            peak_scratch: Default::default(),
+            stream_frames: 0,
             curve_cache: Mutex::new(CurveCache::default()),
             motion,
             hovered: None,
@@ -247,6 +263,7 @@ impl Runtime {
         self.step_zooms();
         self.step_presence();
         self.step_drawing();
+        self.step_peaks();
     }
 
     /// Whether the interface itself is moving (a popover fading, a range easing),
@@ -254,7 +271,7 @@ impl Runtime {
     /// still while nothing plays draws these all the same.
     #[must_use]
     pub fn transitioning(&self) -> bool {
-        self.presence_moving() || self.zooms_moving() || self.drawing_moves()
+        self.presence_moving() || self.zooms_moving() || self.drawing_moves() || self.peaks_moving()
     }
 
     /// What the interface shows beyond its values: a host that draws only on
@@ -478,6 +495,7 @@ impl Runtime {
                 ring.pop_front();
             }
         }
+        self.stream_frames += 1;
         self.streams.insert(frame.id.clone(), frame.values);
     }
 
@@ -491,44 +509,52 @@ impl Runtime {
     pub fn feed_requests(&self) -> Vec<FeedRequest> {
         let mut out: Vec<FeedRequest> = Vec::new();
         for (id, control) in &self.surface.controls {
-            let ControlKind::Plot { x, .. } = &control.kind else {
-                continue;
+            let bound = match (&control.kind, &control.binding) {
+                (
+                    ControlKind::Plot { x, .. },
+                    Some(Binding {
+                        source: Source::Stream { id: sid, .. },
+                        ..
+                    }),
+                ) => Some((sid, Some(x))),
+                _ => None,
             };
-            let Some(Binding {
-                source: Source::Stream { id: sid, .. },
-                ..
-            }) = &control.binding
-            else {
-                continue;
-            };
-            let Some(info) = self.catalog.stream(sid) else {
-                continue;
-            };
-            let width = self
-                .surface
-                .scene
-                .node(*id)
-                .map_or(0.0, |n| n.size.width)
-                .max(1.0);
-            let r = FeedRequest::new(sid.0.clone());
-            let r = match (&info.kind, x) {
-                (StreamKind::Spectrum { .. }, _) => {
-                    r.bins((width / 2.0).round().clamp(16.0, 4096.0) as u16)
-                }
-                (StreamKind::History { .. }, Axis::Time { len }) => r.len(*len),
-                (StreamKind::Waveform { .. }, _) => r.len(width.round() as u32),
-                _ => continue,
-            };
-            // Two plots of one feed: the larger ask wins.
-            match out.iter_mut().find(|o| o.id == r.id) {
-                Some(o) => {
-                    o.options.bins = o.options.bins.max(r.options.bins);
-                    o.options.len = o.options.len.max(r.options.len);
-                }
-                None => out.push(r),
+            let peaks = control.peaks.iter().map(|p| (&p.feed, None));
+            for (sid, x) in bound.into_iter().chain(peaks) {
+                self.ask(*id, sid, x, &mut out);
             }
         }
         out
+    }
+
+    /// Ask for feed `sid` as wide as node `id` draws it.
+    fn ask(&self, id: NodeId, sid: &EntryId, x: Option<&Axis>, out: &mut Vec<FeedRequest>) {
+        let Some(info) = self.catalog.stream(sid) else {
+            return;
+        };
+        let width = self
+            .surface
+            .scene
+            .node(id)
+            .map_or(0.0, |n| n.size.width)
+            .max(1.0);
+        let r = FeedRequest::new(sid.0.clone());
+        let r = match (&info.kind, x) {
+            (StreamKind::Spectrum { .. }, _) => {
+                r.bins((width / 2.0).round().clamp(16.0, 4096.0) as u16)
+            }
+            (StreamKind::History { .. }, Some(Axis::Time { len })) => r.len(*len),
+            (StreamKind::Waveform { .. }, _) => r.len(width.round() as u32),
+            _ => return,
+        };
+        // Two plots of one feed: the larger ask wins.
+        match out.iter_mut().find(|o| o.id == r.id) {
+            Some(o) => {
+                o.options.bins = o.options.bins.max(r.options.bins);
+                o.options.len = o.options.len.max(r.options.len);
+            }
+            None => out.push(r),
+        }
     }
 
     /// A param's value in engineering units: a choice's option index, a

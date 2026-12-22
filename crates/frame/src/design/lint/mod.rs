@@ -240,6 +240,9 @@ impl Cx<'_> {
     /// The nodes a behaviour names are in the document, and what it adds
     /// items to is a repeat.
     fn behaviors(&mut self, node: &Node, control: &Control) {
+        for dim in control.peaks.iter().flat_map(|p| &p.dim) {
+            self.names(node, "dims", NodeId(dim.node));
+        }
         let Some(d) = &control.draw else {
             return;
         };

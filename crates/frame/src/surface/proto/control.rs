@@ -10,7 +10,7 @@ use facet::Facet;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
-use crate::surface::proto::behavior::{CurveRef, DrawRule, Presence};
+use crate::surface::proto::behavior::{CurveRef, DrawRule, PeakRule, Presence};
 use crate::surface::proto::curve::Curve;
 use crate::surface::proto::interact::{
     AddRule, ClickAction, Command, Condition, Interact, MenuItem, Placement, Show, Zoom,
@@ -617,6 +617,11 @@ pub enum SlotRole {
     On,
     /// Shown only while the control reads off.
     Off,
+    /// One of a canvas's spectrum peaks (see [`Control::peaks`]): moved onto
+    /// it, hidden while there is none.
+    PeakMarker,
+    /// The text saying where the `PeakMarker` of the same order is.
+    PeakLabel,
 }
 
 /// "Node `node` plays `role`." `node` is a design node id (uuid).
@@ -687,6 +692,10 @@ pub struct Control {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[facet(default)]
     pub draw: Option<DrawRule>,
+    /// A spectrum's peaks to grab, on a canvas.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[facet(default)]
+    pub peaks: Option<PeakRule>,
 }
 
 /// 0 VU = −18 dBFS: the digital operating level every VU meter is
@@ -771,6 +780,7 @@ impl Control {
             presence: None,
             between: None,
             draw: None,
+            peaks: None,
         }
     }
 
@@ -884,6 +894,10 @@ impl Control {
         }
         if let Some(c) = &self.show_if {
             out.push(&c.addr);
+        }
+        if let Some(p) = &self.peaks {
+            out.extend(p.when.iter().map(|c| &c.addr));
+            out.extend(p.set.iter().map(|a| &a.addr));
         }
         if let Some(d) = &self.draw {
             out.extend(d.when.iter().map(|c| &c.addr));

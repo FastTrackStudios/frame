@@ -242,6 +242,8 @@ pub fn control_ops(
                 state.on(),
                 &state.ui,
             ),
+            // Placed with the canvas they are on (`runtime::peaks`).
+            SlotRole::PeakMarker | SlotRole::PeakLabel => {}
             SlotRole::Led => {
                 let on = if ladder && lamps > 0 {
                     let at = (lamp + 1) as f64 / lamps as f64;

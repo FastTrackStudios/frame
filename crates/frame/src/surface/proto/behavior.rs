@@ -8,6 +8,7 @@
 //!   its edge.
 //! - [`DrawRule`]: freehand drawing on a [`Canvas`](crate::surface::proto::ControlKind::Canvas),
 //!   handed over as one edit or fitted into items ([`FitRule`]).
+//! - [`PeakRule`]: the peaks of a spectrum under the pointer, to grab.
 //! - [`CurveRef`]: the other edge of a [`Curve`](crate::surface::proto::ControlKind::Curve)'s
 //!   filled region.
 //!
@@ -20,7 +21,7 @@ use uuid::Uuid;
 
 use super::{
     Assign, BindingIssue, Catalog, Chord, Command, Condition, Control, ControlKind, CurveInput,
-    EntryId, ParamAddr,
+    EntryId, ParamAddr, SlotRole, StreamKind,
 };
 
 pub use crate::motion::proto::Easing;
@@ -215,6 +216,103 @@ pub const BUILTIN_FITS: &[(&str, &[&str])] = &[
     ("points", &["x", "y"]),
 ];
 
+/// The peaks of a spectrum feed, found while the pointer rests on a canvas:
+/// each of the canvas's `PeakMarker` slots shows one (its `PeakLabel`, by
+/// the same order, says where it is, as the add rule's `x` param prints it).
+/// Dragging a marker (or double-clicking it) adds an item there by the
+/// canvas's [`AddRule`](crate::surface::proto::AddRule) and keeps it in the
+/// hand.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Facet)]
+pub struct PeakRule {
+    /// A spectrum feed.
+    pub feed: EntryId,
+    /// The feed's dB at the bottom and top of the canvas (as its plot has
+    /// them).
+    pub min: f64,
+    pub max: f64,
+    /// Quieter ones don't count, dB.
+    #[serde(default = "peak_floor")]
+    #[facet(default = peak_floor())]
+    pub floor: f64,
+    /// How far one stands over the valleys beside it, dB.
+    #[serde(default = "peak_prominence")]
+    #[facet(default = peak_prominence())]
+    pub prominence: f64,
+    /// How far apart they are at least, as a share of the width.
+    #[serde(default = "peak_spacing")]
+    #[facet(default = peak_spacing())]
+    pub spacing: f64,
+    /// The pointer rests this long first, ms.
+    #[serde(default)]
+    #[facet(default)]
+    pub delay_ms: f64,
+    #[serde(default)]
+    #[facet(default)]
+    pub fade_ms: f64,
+    /// How near the pointer must be to take one, px.
+    #[serde(default = "peak_reach")]
+    #[facet(default = peak_reach())]
+    pub reach_px: f64,
+    /// The new item's `y` (0: a flat band); left out, the marker's height.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[facet(default)]
+    pub y: Option<f64>,
+    /// Set on the new item, after the add rule's own.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[facet(default)]
+    pub set: Vec<Assign>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[facet(default)]
+    pub when: Option<Condition>,
+    /// Fade these while the markers show.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[facet(default)]
+    pub dim: Vec<Dim>,
+    /// The other markers' share of their opacity while one is under the
+    /// pointer.
+    #[serde(default = "one")]
+    #[facet(default = one())]
+    pub others: f64,
+}
+
+fn peak_floor() -> f64 {
+    -90.0
+}
+fn peak_prominence() -> f64 {
+    6.0
+}
+fn peak_spacing() -> f64 {
+    0.03
+}
+fn peak_reach() -> f64 {
+    12.0
+}
+fn one() -> f64 {
+    1.0
+}
+
+impl PeakRule {
+    #[must_use]
+    pub fn new(feed: impl Into<String>, min: f64, max: f64) -> Self {
+        Self {
+            feed: EntryId::new(feed),
+            min,
+            max,
+            floor: peak_floor(),
+            prominence: peak_prominence(),
+            spacing: peak_spacing(),
+            delay_ms: 0.0,
+            fade_ms: 0.0,
+            reach_px: peak_reach(),
+            y: None,
+            set: Vec::new(),
+            when: None,
+            dim: Vec::new(),
+            others: one(),
+        }
+    }
+}
+
 /// Another curve over the same axes: with one on a
 /// [`Curve`](ControlKind::Curve) ([`Control::between`]) its `Area` slots fill
 /// the region between the two (a band's dynamic range) instead of down to
@@ -267,6 +365,15 @@ impl Control {
                 issues.push(BindingIssue::UnknownAction { id: id.clone() });
             }
         }
+        if let Some(p) = &self.peaks {
+            match catalog.stream(&p.feed).map(|s| &s.kind) {
+                None => issues.push(BindingIssue::UnknownStream { id: p.feed.clone() }),
+                Some(StreamKind::Spectrum { .. }) => {}
+                Some(_) => issues.push(BindingIssue::Mismatch {
+                    detail: format!("peaks are found in a spectrum; `{}` is not one", p.feed.0),
+                }),
+            }
+        }
         let mut wrong = |detail: String| issues.push(BindingIssue::Mismatch { detail });
         if self.between.is_some() && !matches!(self.kind, ControlKind::Curve { .. }) {
             wrong("only a curve fills between two curves".into());
@@ -293,6 +400,28 @@ impl Control {
                     "draw `fade_ms` is {}; it is a time in ms",
                     d.fade_ms
                 ));
+            }
+        }
+        if let Some(p) = &self.peaks {
+            if !matches!(&self.kind, ControlKind::Canvas { add: Some(_), .. }) {
+                wrong("a peak becomes an item: `peaks` needs a canvas with an `add` rule".into());
+            }
+            if self.slots_of(SlotRole::PeakMarker).next().is_none() {
+                wrong("`peaks` has no PeakMarker slot to show one".into());
+            }
+            if !(p.max > p.min) {
+                wrong("`peaks` needs a `max` above its `min`".into());
+            }
+            for (name, v) in [
+                ("delay_ms", p.delay_ms),
+                ("fade_ms", p.fade_ms),
+                ("prominence", p.prominence),
+                ("spacing", p.spacing),
+                ("reach_px", p.reach_px),
+            ] {
+                if !(v.is_finite() && v >= 0.0) {
+                    wrong(format!("peaks `{name}` is {v}"));
+                }
             }
         }
         if let Some(z) = &self.zoom {

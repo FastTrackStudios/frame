@@ -106,6 +106,9 @@ pub(crate) struct Ui {
     pub pointer_in_popover: Option<NodeId>,
     /// The latest input time (ms).
     pub clock: f64,
+    /// The spectrum peaks of canvases that show them, and the one in hand.
+    pub peaks: HashMap<NodeId, super::peaks::Peaks>,
+    pub grab: Option<super::peaks::Grab>,
     /// A path being drawn on a canvas.
     pub drawing: Option<super::drawing::Drawing>,
     /// How far each drawn-on canvas has dimmed the rest.
@@ -134,6 +137,8 @@ impl Ui {
         self.menus.retain(|m| alive(&m.node));
         self.shown.retain(|id, _| alive(id));
         self.dims.retain(|id, _| alive(id));
+        self.peaks.clear();
+        self.grab = None;
         self.drawing = self.drawing.take().filter(|d| alive(&d.canvas));
         if self.edit.as_ref().is_some_and(|e| !alive(&e.node)) {
             self.edit = None;
@@ -1145,6 +1150,7 @@ impl Runtime {
             return calls;
         };
         match &control.kind {
+            ControlKind::Canvas { .. } if self.grab_peak(id, x, y) => return calls,
             ControlKind::Canvas { .. } => {
                 let base = if mods.fine {
                     self.ui.selected.clone()
@@ -1229,6 +1235,16 @@ impl Runtime {
             self.update_active();
             return Vec::new();
         };
+        if self.ui.grab.is_some() {
+            if !self.ui.press.as_ref().is_some_and(|p| p.moved) {
+                return Vec::new();
+            }
+            let mut calls = self.pull_peak(t);
+            if let Some(id) = self.captured {
+                calls.extend(self.feed(id, input, t));
+            }
+            return calls;
+        }
         if self.go_on_drawing(x, y) {
             return Vec::new();
         }
@@ -1287,6 +1303,11 @@ impl Runtime {
         let Some(id) = self.captured else {
             return calls;
         };
+        if self.ui.grab.take().is_some() {
+            self.captured = None;
+            self.update_active();
+            return calls;
+        }
         if self.ui.drawing.is_some() {
             self.captured = None;
             return self.end_drawing(input, t);
@@ -1328,6 +1349,9 @@ impl Runtime {
         let Some(id) = self.captured else {
             return Vec::new();
         };
+        if self.ui.grab.is_some() {
+            return self.pull_peak(t);
+        }
         if self.ui.drawing.is_some() {
             return Vec::new();
         }

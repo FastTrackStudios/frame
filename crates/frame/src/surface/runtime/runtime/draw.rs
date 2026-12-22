@@ -187,6 +187,7 @@ impl Runtime {
         }
         let _ = scene.transact(ops);
         self.dim_drawing(scene);
+        self.draw_peaks(scene);
         let floating: Vec<NodeId> = up
             .into_iter()
             .chain(self.ui.menus.iter().map(|m| m.node))

@@ -348,6 +348,25 @@ drops it. Let go, the path leaves as one edit, in the canvas's axis units.
   (`dim_armed`: as long as `when` holds). `then`: commands run after.
 - `max_points` (1024): a longer path is thinned.
 
+### Grabbing a spectrum's peaks (`peaks`)
+
+On a `Canvas` with an `add` rule: while the pointer rests on its empty space,
+the peaks of a spectrum feed get markers. Each `PeakMarker` slot (a node drawn
+on the canvas) takes one; the `PeakLabel` text of the same order says where it
+is. Dragging a marker adds an item at the peak and drags it.
+
+```jsx
+"slots":[{"role":"PeakMarker","node":"…"},{"role":"PeakLabel","node":"…"}],
+"peaks":{"feed":"eq/spectrum","min":-90,"max":0,"delay_ms":600,"fade_ms":200,"y":0,"dim":[{"node":"…","opacity":0.4}],"others":0.5}
+```
+
+- `min`, `max`: the feed's dB at the bottom and top (as its plot has them).
+- `floor` (-90 dB), `prominence` (6 dB), `spacing` (0.03 of the width): what
+  counts as a peak. As many are shown as there are markers, the tallest first.
+- `y`: the new item's value (left out: the marker's height); `set`: more
+  params set on it. `reach_px` (12): how near the pointer takes one.
+- `others`: the other markers' share of their opacity while one is pointed at.
+
 ## Motion (animation)
 
 `motion={[…]}` (or one `motion={{…}}`) animates a node. Each motion writes
