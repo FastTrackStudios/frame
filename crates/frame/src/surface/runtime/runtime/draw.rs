@@ -65,7 +65,8 @@ impl Runtime {
                         crate::surface::proto::InputSource::Const { value } => {
                             Some(x.to_unit(*value))
                         }
-                        crate::surface::proto::InputSource::Stream { .. } => None,
+                        crate::surface::proto::InputSource::Stream { .. }
+                        | crate::surface::proto::InputSource::Feed { .. } => None,
                     }),
                 _ => None,
             };

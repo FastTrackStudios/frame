@@ -77,7 +77,9 @@ impl Runtime {
                 id,
                 channel: Some(c),
             } => self.stream_value(id, Some(*c)).map(|v| vec![v]),
-            ShaderInputSource::Stream { id, channel: None } => self.streams.get(id).cloned(),
+            ShaderInputSource::Stream { id, channel: None } => {
+                self.streams.get(id).map(|f| f.to_vec())
+            }
             ShaderInputSource::Const { values } => Some(values.clone()),
             ShaderInputSource::Curve {
                 provider,

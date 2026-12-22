@@ -52,6 +52,7 @@ user would.
 | Ranges over time | `Zoom::{ease_ms, easing, grow}` (`Grow { margin }`) | A range eases between spans. A handle dragged past the edge picks the next wider one and keeps its place under the pointer. |
 | Freehand drawing | `Control::draw` (`DrawRule`, `FitRule`), `EngineCall::Draw`, `SurfaceEngine::draw`, `runtime::fit::FitRegistry` | A canvas records a pointer path and draws it live in its `Trace` slots while other parts dim. The finished path goes to an engine action as one edit, or through a named fitter into items (`eq.bands` turns it into EQ bands). An engine may register its own fitter: `Runtime::fits_mut`, `Embed::register_fit`. |
 | Spectrum peaks to grab | `Control::peaks` (`PeakRule`), slots `PeakMarker` / `PeakLabel` | While the pointer rests on a canvas, the peaks of a spectrum feed are found, followed and marked. Dragging a marker adds an item there and drags it. `Runtime::peaks` |
+| Curves over whole feeds | `InputSource::Feed`, `CurveInputs::feeds` | A curve provider can read a feed's whole latest frame, with the band its bins cover. Evaluated once per new frame. |
 | Filling between two curves | `Control::between` (`CurveRef { provider, inputs, series }`) | A curve's `Area` slots fill up to another curve over the same axes instead of down to the baseline. |
 | Lint and library | `design-lint`, `library_proto::Signature` | Templated controls are validated as item 1, and new kinds get their slot rules. Floating controls are skipped for overlap. The signature covers every item of a repeat, plus rule, command and zoom params. |
 | Headless scripts | `frame --script select-handle \| add-on-canvas \| rename-handle \| marquee \| context-handle` | Scripted input goes through the window mapping. The report JSON includes the selection, the open menus and the editing text. |
@@ -193,7 +194,7 @@ user would.
   - pre: grey fill and line
   - post: blue fill and line
   - external / sidechain: orange line
-- ❌ Collision shading. It needs a per-bin comparison of two feeds. A curve provider only takes scalars, so it needs feed-array curve inputs (or the engine publishing a collision feed).
+- ✅ Collision shading, with `collisions`: the region where the post-EQ and sidechain spectra are both loud and close [frame-general feed-array curve inputs, provider `spectrum.collision`].
 - ✅ Per-band curves: filled to 0 dB and stroked in the band colour. Bypassed and unused bands aren't drawn [frame-general `Repeat` + `tint`].
 - ✅ Stems from the node to 0 dB when |response| > 0.1 dB (`eq.response` `stems`).
 - ✅ Dynamic range: a dashed curve at gain + range. With `dynamics`, the region between the band and its reach is filled [frame-general `Control::between`] and the band is drawn where its gain is now, from the feed `<ns>/b{n}_live` [`eq.response`'s `b{n}_live_gain`].

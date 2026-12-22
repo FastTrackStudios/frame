@@ -121,11 +121,25 @@ pub enum EngineCall {
     },
 }
 
+/// A stream's latest frame, and which one of all it was.
+#[derive(Debug, Clone)]
+struct Fed {
+    values: Arc<Vec<f64>>,
+    frame: u64,
+}
+
+impl std::ops::Deref for Fed {
+    type Target = [f64];
+    fn deref(&self) -> &[f64] {
+        &self.values
+    }
+}
+
 pub struct Runtime {
     surface: Surface,
     catalog: Catalog,
     values: BTreeMap<ParamAddr, f64>,
-    streams: HashMap<EntryId, Vec<f64>>,
+    streams: HashMap<EntryId, Fed>,
     /// Ballistics per (control, stream, channel): a switched meter keeps
     /// every tap moving, so switching shows a settled reading.
     meters: HashMap<(NodeId, EntryId, u8), Ballistics>,
@@ -496,7 +510,11 @@ impl Runtime {
             }
         }
         self.stream_frames += 1;
-        self.streams.insert(frame.id.clone(), frame.values);
+        let fed = Fed {
+            values: Arc::new(frame.values),
+            frame: self.stream_frames,
+        };
+        self.streams.insert(frame.id.clone(), fed);
     }
 
     // ── plots, curves, handles ────────────────────────────────────────────
@@ -520,7 +538,11 @@ impl Runtime {
                 _ => None,
             };
             let peaks = control.peaks.iter().map(|p| (&p.feed, None));
-            for (sid, x) in bound.into_iter().chain(peaks) {
+            let whole = control.curve_inputs().filter_map(|i| match &i.source {
+                InputSource::Feed { id } => Some((id, None)),
+                _ => None,
+            });
+            for (sid, x) in bound.into_iter().chain(peaks).chain(whole) {
                 self.ask(*id, sid, x, &mut out);
             }
         }
@@ -675,6 +697,7 @@ impl Runtime {
             InputSource::Param { addr } => self.real(addr),
             InputSource::Stream { id, channel } => self.stream_value(id, *channel),
             InputSource::Const { value } => Some(*value),
+            InputSource::Feed { .. } => None,
         };
         let animated = self.curves.is_animated(provider);
         // `which`: this curve, whatever its values; `key`: with them.
@@ -686,7 +709,10 @@ impl Runtime {
         for input in own() {
             input.name.hash(&mut key);
             read(&input.source).map(f64::to_bits).hash(&mut key);
-            live |= matches!(input.source, InputSource::Stream { .. });
+            if let InputSource::Feed { id } = &input.source {
+                self.streams.get(id).map(|f| f.frame).hash(&mut key);
+            }
+            live |= input.source.feed().is_some();
         }
         if animated {
             self.clock_s.to_bits().hash(&mut key);
@@ -699,6 +725,7 @@ impl Runtime {
                     InputSource::Param { addr } => addr.hash(&mut which),
                     InputSource::Stream { id, channel } => (id, channel).hash(&mut which),
                     InputSource::Const { value } => value.to_bits().hash(&mut which),
+                    InputSource::Feed { id } => id.hash(&mut which),
                 }
             }
             which.finish()
@@ -717,6 +744,20 @@ impl Runtime {
         for input in own() {
             if let Some(v) = read(&input.source) {
                 args.values.insert(input.name.clone(), v);
+            } else if let InputSource::Feed { id } = &input.source
+                && let Some(fed) = self.streams.get(id)
+            {
+                let band = match self.catalog.stream(id).map(|s| &s.kind) {
+                    Some(StreamKind::Spectrum { f_min, f_max, .. }) => Some((*f_min, *f_max)),
+                    _ => None,
+                };
+                args.feeds.insert(
+                    input.name.clone(),
+                    crate::surface::runtime::curves::FeedValues {
+                        values: fed.values.clone(),
+                        band,
+                    },
+                );
             }
         }
         if animated {
@@ -798,6 +839,7 @@ impl Runtime {
                 InputSource::Param { addr } => self.real(addr),
                 InputSource::Stream { id, channel } => self.stream_value(id, *channel),
                 InputSource::Const { value } => Some(*value),
+                InputSource::Feed { .. } => None,
             }?;
             let u = x.to_unit(at).clamp(0.0, 1.0);
             let v = plot::sample(&points, u)?;

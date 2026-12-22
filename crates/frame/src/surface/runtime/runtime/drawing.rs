@@ -237,6 +237,7 @@ impl Runtime {
                     InputSource::Param { addr } => self.real(addr),
                     InputSource::Stream { id, channel } => self.stream_value(id, *channel),
                     InputSource::Const { value } => Some(*value),
+                    InputSource::Feed { .. } => None,
                 }?;
                 Some((i.name.clone(), v))
             })

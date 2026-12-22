@@ -367,6 +367,19 @@ is. Dragging a marker adds an item at the peak and drags it.
   params set on it. `reach_px` (12): how near the pointer takes one.
 - `others`: the other markers' share of their opacity while one is pointed at.
 
+### Curves that read whole feeds
+
+A curve input's source is `{"Param":{"addr":"…"}}`, `{"Stream":{"id":"…","channel":null}}`
+(one reading), `{"Const":{"value":1}}`, or `{"Feed":{"id":"…"}}`: a feed's
+whole latest frame. `spectrum.collision` shades where two spectra fight:
+
+```jsx
+<Frame name="Collision" w=800 h=300 control={{"kind":{"Curve":{"provider":"spectrum.collision","inputs":[{"name":"a","source":{"Feed":{"id":"eq/spectrum"}}},{"name":"b","source":{"Feed":{"id":"eq/sidechain"}}},{"name":"margin","source":{"Const":{"value":9}}}],"series":"overlap","style":"Line","x":{"Log":{"f_min":20,"f_max":20000}},"y":{"min":-90,"max":0,"curve":"Linear"}}},"slots":[{"role":"Area","node":"…"}]}}>…</Frame>
+```
+
+Its series: `overlap` (the quieter spectrum, only where both reach `threshold`
+and are within `margin` dB), `upper` (the louder one there), `amount` (0–1).
+
 ## Motion (animation)
 
 `motion={[…]}` (or one `motion={{…}}`) animates a node. Each motion writes

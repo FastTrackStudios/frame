@@ -24,7 +24,7 @@ use std::sync::Arc;
 
 use crate::document::proto::{Node, NodeId, Scene, Transform};
 use crate::surface::proto::{
-    Binding, Catalog, ControlKind, EntryId, InputSource, ParamAddr, ParamValue, Source, StreamFrame,
+    Binding, Catalog, ControlKind, EntryId, ParamAddr, ParamValue, Source, StreamFrame,
 };
 use crate::surface::runtime::{
     Bounds, CurveRegistry, EngineCall, FitRegistry, Input, Modifiers, Runtime, Surface,
@@ -498,9 +498,7 @@ impl Embed {
 
     fn curve_reads(&self, id: &EntryId) -> bool {
         self.runtime.surface().controls.iter().any(|(n, c)| {
-            !self.live.contains(n)
-                && c.curve_inputs()
-                    .any(|i| matches!(&i.source, InputSource::Stream { id: s, .. } if s == id))
+            !self.live.contains(n) && c.curve_inputs().any(|i| i.source.feed() == Some(id))
         })
     }
 
@@ -767,8 +765,7 @@ fn live_nodes(surface: &Surface) -> HashSet<NodeId> {
                 ..
             })
         ) || matches!(&c.kind, ControlKind::Plot { .. })
-            || c.curve_inputs()
-                .any(|i| matches!(i.source, InputSource::Stream { .. }));
+            || c.curve_inputs().any(|i| i.source.feed().is_some());
         if streamed {
             roots.push(*id);
             roots.extend(c.slots.iter().map(|s| NodeId(s.node)));

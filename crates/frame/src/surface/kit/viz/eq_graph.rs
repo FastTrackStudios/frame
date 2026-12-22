@@ -511,7 +511,7 @@ fn eq_graph(b: &mut Builder<'_>, parent: NodeId, p: &Place) -> NodeId {
             ),
             (
                 "analyser post",
-                spectrum,
+                spectrum.clone(),
                 "show_post",
                 Some("#64b4ff1c"),
                 Some(("#64b4ff78", 1.0)),
@@ -535,7 +535,7 @@ fn eq_graph(b: &mut Builder<'_>, parent: NodeId, p: &Place) -> NodeId {
             ),
             (
                 "analyser post",
-                spectrum,
+                spectrum.clone(),
                 "show_post",
                 Some("#64b4ff1f"),
                 Some(("#64b4ff78", 1.0)),
@@ -583,6 +583,25 @@ fn eq_graph(b: &mut Builder<'_>, parent: NodeId, p: &Place) -> NodeId {
         .bound(Binding::stream(feed))
         .shown_if(Condition::on(ad.view(toggle)));
         b.controls.insert(holder, with_slots(c, &slots));
+    }
+
+    // `collisions`: where the signal and the sidechain are both loud.
+    if p.flag("collisions") {
+        let holder = b.add(a.clip, draw::frame("collisions", 0.0, 0.0, a.w, a.h));
+        let fill = vector(b, holder, &a, "fill", Some("#ff5a5a50"), None);
+        let c = Control::new(ControlKind::Curve {
+            provider: "spectrum.collision".into(),
+            inputs: vec![
+                CurveInput::feed("a", spectrum.clone()),
+                CurveInput::feed("b", ad.view("sidechain")),
+            ],
+            series: Some("overlap".into()),
+            style: PlotStyle::Line,
+            x: x.clone(),
+            y: PlotRange::linear(floor, 0.0),
+        });
+        b.controls
+            .insert(holder, with_slots(c, &[(SlotRole::Area, fill)]));
     }
 
     // Each band's own curve, stem and dynamic range: a template.
@@ -2289,7 +2308,7 @@ pub(crate) fn defs() -> Vec<ComponentDef> {
         id: "viz.eq_graph",
         family: Family::Viz,
         title: "EQ graph",
-        description: "A full parametric EQ editor over an analyser: up to 24 bands (`<ns>/b{n}_{used,on,freq,gain,q,shape,slope,name,placement,focus,dyn_range}`, `bands=`), each a handle tinted by its frequency with its name riding above it. Double-click empty space to add a band (its shape from where you click), drag handles (Alt: frequency only, Cmd: resonance), marquee- and Cmd/Shift-click to select several and drag them together, drag one out of the graph (or press Delete) to remove it, double-click to rename, right-click for its menu. The active band gets a panel (bypass, shape, name, placement, focus, delete, FREQ/GAIN/Q/DYN knobs) and a readout chip. `<ns>/range` zooms ±3…±30 dB; `<ns>/show_{pre,post,ext}` show the `<ns>/spectrum_pre`, `<ns>/spectrum` (or the binding) and `<ns>/sidechain` analysers. Drawn as signal's rig EQ (processor's graph: full-bleed, the GPU glow — analyser as light, a bloom per band — under its grid, curves and node rings); variant `panel` is a lit panel with printed scales. An EQ inside another unit (a saturator's emphasis): `fixed` — its bands always there and on, each only `b{n}_{freq,gain,q,shape}`, nothing adds, deletes, bypasses or renames one; `shapes=N` — the first N shapes only; `db_range=` — a fixed ± dB span, no picker; `tint=#hex` — bands, sum and glow in one colour; `no_analyser` — no analyser layers. `dynamics` — each band's dynamic reach filled, and its curve where the gain is now (feeds `<ns>/b{n}_live`: the dB it is moved by). `grow` — dragging a band past the top or bottom widens the range.",
+        description: "A full parametric EQ editor over an analyser: up to 24 bands (`<ns>/b{n}_{used,on,freq,gain,q,shape,slope,name,placement,focus,dyn_range}`, `bands=`), each a handle tinted by its frequency with its name riding above it. Double-click empty space to add a band (its shape from where you click), drag handles (Alt: frequency only, Cmd: resonance), marquee- and Cmd/Shift-click to select several and drag them together, drag one out of the graph (or press Delete) to remove it, double-click to rename, right-click for its menu. The active band gets a panel (bypass, shape, name, placement, focus, delete, FREQ/GAIN/Q/DYN knobs) and a readout chip. `<ns>/range` zooms ±3…±30 dB; `<ns>/show_{pre,post,ext}` show the `<ns>/spectrum_pre`, `<ns>/spectrum` (or the binding) and `<ns>/sidechain` analysers. Drawn as signal's rig EQ (processor's graph: full-bleed, the GPU glow — analyser as light, a bloom per band — under its grid, curves and node rings); variant `panel` is a lit panel with printed scales. An EQ inside another unit (a saturator's emphasis): `fixed` — its bands always there and on, each only `b{n}_{freq,gain,q,shape}`, nothing adds, deletes, bypasses or renames one; `shapes=N` — the first N shapes only; `db_range=` — a fixed ± dB span, no picker; `tint=#hex` — bands, sum and glow in one colour; `no_analyser` — no analyser layers. `dynamics` — each band's dynamic reach filled, and its curve where the gain is now (feeds `<ns>/b{n}_live`: the dB it is moved by). `grow` — dragging a band past the top or bottom widens the range. `collisions` — where the spectrum and `<ns>/sidechain` are both loud, shaded.",
         variants: &["panel"],
         default_size: 820.0,
         binds: "params by namespace",

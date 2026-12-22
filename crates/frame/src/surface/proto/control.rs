@@ -327,6 +327,16 @@ impl CurveInput {
     }
 
     #[must_use]
+    pub fn feed(name: impl Into<String>, id: impl Into<String>) -> Self {
+        Self {
+            name: name.into(),
+            source: InputSource::Feed {
+                id: EntryId::new(id),
+            },
+        }
+    }
+
+    #[must_use]
     pub fn constant(name: impl Into<String>, value: f64) -> Self {
         Self {
             name: name.into(),
@@ -336,14 +346,37 @@ impl CurveInput {
 }
 
 /// A curve argument's value: a param in engineering units (a choice
-/// param's option index, a toggle's 0/1), a stream's latest reading, or a
-/// constant.
+/// param's option index, a toggle's 0/1), a stream's latest reading, a
+/// constant, or all of a feed's latest frame.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Facet)]
 #[repr(u8)]
 pub enum InputSource {
-    Param { addr: ParamAddr },
-    Stream { id: EntryId, channel: Option<u8> },
-    Const { value: f64 },
+    Param {
+        addr: ParamAddr,
+    },
+    Stream {
+        id: EntryId,
+        channel: Option<u8>,
+    },
+    Const {
+        value: f64,
+    },
+    /// A feed's whole latest frame (a spectrum's bins), for a provider that
+    /// compares or reshapes one.
+    Feed {
+        id: EntryId,
+    },
+}
+
+impl InputSource {
+    /// The feed it reads, if it reads one.
+    #[must_use]
+    pub fn feed(&self) -> Option<&EntryId> {
+        match self {
+            Self::Stream { id, .. } | Self::Feed { id } => Some(id),
+            Self::Param { .. } | Self::Const { .. } => None,
+        }
+    }
 }
 
 /// How a handle's param lands on one axis of its parent area.
@@ -391,6 +424,7 @@ pub const BUILTIN_CURVES: &[(&str, &[&str])] = &[
     ("comp.transfer", &["threshold", "ratio"]),
     ("adsr.envelope", &["attack", "decay", "sustain", "release"]),
     ("filter.response", &["freq"]),
+    ("spectrum.collision", &["a", "b"]),
 ];
 
 impl ControlKind {
@@ -1051,8 +1085,29 @@ impl Control {
                         InputSource::Param { addr } if catalog.param(addr).is_none() => {
                             issues.push(BindingIssue::UnknownParam { addr: addr.clone() });
                         }
-                        InputSource::Stream { id, .. } if catalog.stream(id).is_none() => {
-                            issues.push(BindingIssue::UnknownStream { id: id.clone() });
+                        InputSource::Stream { id, .. } | InputSource::Feed { id } => {
+                            match catalog.stream(id).map(|s| &s.kind) {
+                                None => issues.push(BindingIssue::UnknownStream { id: id.clone() }),
+                                Some(kind)
+                                    if matches!(input.source, InputSource::Feed { .. })
+                                        && !matches!(
+                                            kind,
+                                            StreamKind::Spectrum { .. }
+                                                | StreamKind::History { .. }
+                                                | StreamKind::Waveform { .. }
+                                                | StreamKind::Envelope { .. }
+                                                | StreamKind::Level { .. }
+                                        ) =>
+                                {
+                                    issues.push(BindingIssue::Mismatch {
+                                        detail: format!(
+                                            "`{}` reads all of feed `{}`, which is one value: use a `Stream`",
+                                            input.name, id.0
+                                        ),
+                                    });
+                                }
+                                Some(_) => {}
+                            }
                         }
                         _ => {}
                     }

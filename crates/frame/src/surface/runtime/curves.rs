@@ -17,6 +17,10 @@
 //! | `comp.transfer` | `threshold`, `ratio`, `knee`, `makeup` | `transfer`, `unity` |
 //! | `adsr.envelope` | `attack`, `decay`, `sustain` (0..1), `release`, `hold`, `curve`; playheads `v{i}_stage`, `v{i}_pos` | `envelope`, `playheads` |
 //! | `filter.response` | `freq`, `q`, `kind`, `gain`, `slope`, `sample_rate` | `response` |
+//! | `spectrum.collision` | the feeds `a` and `b` (spectra); `threshold` (dB both must reach, default −60), `margin` (dB apart they may be, default 12) | `overlap` (the quieter of the two where they collide, a gap elsewhere), `upper` (the louder), `amount` (0..1, how evenly matched) |
+//!
+//! An input bound to a whole feed ([`InputSource::Feed`](crate::surface::proto::InputSource::Feed))
+//! arrives in [`CurveInputs::feeds`], not among the values.
 
 use std::collections::{BTreeMap, HashMap};
 use std::f64::consts::PI;
@@ -41,11 +45,44 @@ impl Series {
     }
 }
 
+/// A feed's latest frame, as a provider reads it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct FeedValues {
+    pub values: Arc<Vec<f64>>,
+    /// The band a spectrum's bins cover (Hz, log-spaced).
+    pub band: Option<(f64, f64)>,
+}
+
+impl FeedValues {
+    /// A spectrum's level around `f` Hz: the loudest bin between `lo` and
+    /// `hi`, or between two bins when none is there. `None` off its band.
+    #[must_use]
+    pub fn level(&self, lo: f64, f: f64, hi: f64) -> Option<f64> {
+        let (f_min, f_max) = self.band.filter(|(a, b)| *a > 0.0 && b > a)?;
+        if !(f >= f_min && f <= f_max) || self.values.is_empty() {
+            return None;
+        }
+        let n = self.values.len();
+        let at = |f: f64| (f / f_min).ln() / (f_max / f_min).ln() * n as f64 - 0.5;
+        let (a, b) = (at(lo).ceil().max(0.0) as usize, at(hi).floor());
+        if b >= 0.0 && a <= b as usize && a < n {
+            let bins = &self.values[a..=(b as usize).min(n - 1)];
+            return bins.iter().copied().reduce(f64::max);
+        }
+        let p = at(f).clamp(0.0, (n - 1) as f64);
+        let i = p as usize;
+        let (x, y) = (self.values[i], self.values[(i + 1).min(n - 1)]);
+        Some(x + (y - x) * p.fract())
+    }
+}
+
 /// What a provider is evaluated with: its named arguments and the x axis
 /// it is drawn over.
 #[derive(Debug, Clone, PartialEq)]
 pub struct CurveInputs {
     pub values: BTreeMap<String, f64>,
+    /// Whole feeds, by input name (absent until one has arrived).
+    pub feeds: BTreeMap<String, FeedValues>,
     pub x: Axis,
     /// How many points across the axis a smooth provider should return.
     pub samples: usize,
@@ -56,6 +93,7 @@ impl CurveInputs {
     pub fn new(x: Axis) -> Self {
         Self {
             values: BTreeMap::new(),
+            feeds: BTreeMap::new(),
             x,
             samples: 256,
         }
@@ -135,6 +173,7 @@ impl CurveRegistry {
         r.register("comp.transfer", comp_transfer);
         r.register("adsr.envelope", adsr_envelope);
         r.register("filter.response", filter_response);
+        r.register("spectrum.collision", spectrum_collision);
         crate::surface::runtime::viz_curves::register(&mut r);
         r
     }
@@ -576,6 +615,39 @@ pub fn eq_response(inputs: &CurveInputs) -> Vec<Series> {
     out[0] = Series::new("sum", xs.iter().copied().zip(sum).collect());
     out.extend(extra);
     out
+}
+
+/// `spectrum.collision`: where two spectra fight for the same room.
+#[must_use]
+pub fn spectrum_collision(inputs: &CurveInputs) -> Vec<Series> {
+    let (Some(a), Some(b)) = (inputs.feeds.get("a"), inputs.feeds.get("b")) else {
+        return ["overlap", "upper", "amount"]
+            .map(|n| Series::new(n, Vec::new()))
+            .into();
+    };
+    let threshold = inputs.or("threshold", -60.0);
+    let margin = inputs.or("margin", 12.0).max(1e-6);
+    let xs = inputs.xs();
+    let mut out: [Vec<(f64, f64)>; 3] = std::array::from_fn(|_| Vec::with_capacity(xs.len()));
+    for (i, &f) in xs.iter().enumerate() {
+        // Every bin counts once: up to halfway to each neighbour.
+        let lo = if i > 0 { (xs[i - 1] * f).sqrt() } else { f };
+        let hi = xs.get(i + 1).map_or(f, |n| (n * f).sqrt());
+        let both = a.level(lo, f, hi).zip(b.level(lo, f, hi));
+        let hit = both.filter(|(a, b)| a.min(*b) >= threshold && (a - b).abs() < margin);
+        let (low, high, amount) = hit.map_or((f64::NAN, f64::NAN, 0.0), |(a, b)| {
+            (a.min(b), a.max(b), 1.0 - (a - b).abs() / margin)
+        });
+        for (s, v) in out.iter_mut().zip([low, high, amount]) {
+            s.push((f, v));
+        }
+    }
+    let [overlap, upper, amount] = out;
+    vec![
+        Series::new("overlap", overlap),
+        Series::new("upper", upper),
+        Series::new("amount", amount),
+    ]
 }
 
 /// A compressor's static curve: output dB for input `x` dB with a soft
