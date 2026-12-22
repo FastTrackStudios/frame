@@ -91,6 +91,15 @@ pub struct Grow {
     #[serde(default = "grow_margin")]
     #[facet(default = grow_margin())]
     pub margin: f64,
+    /// Where the edges are when they aren't the area's own (it goes on under
+    /// a bar): how far in from its top and its bottom, as fractions of its
+    /// height.
+    #[serde(default)]
+    #[facet(default)]
+    pub top: f64,
+    #[serde(default)]
+    #[facet(default)]
+    pub bottom: f64,
 }
 
 fn grow_margin() -> f64 {
@@ -101,6 +110,8 @@ impl Default for Grow {
     fn default() -> Self {
         Self {
             margin: grow_margin(),
+            top: 0.0,
+            bottom: 0.0,
         }
     }
 }
@@ -217,6 +228,14 @@ pub const BUILTIN_FITS: &[(&str, &[&str])] = &[
     ("points", &["x", "y"]),
 ];
 
+/// The dB at the bottom and top of a canvas, by a choice param.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Facet)]
+pub struct PeakRange {
+    pub param: ParamAddr,
+    /// `[bottom, top]`, one per option.
+    pub spans: Vec<[f64; 2]>,
+}
+
 /// The peaks of a spectrum feed, found while the pointer rests on a canvas:
 /// each of the canvas's `PeakMarker` slots shows one (its `PeakLabel`, by
 /// the same order, says where it is, as the add rule's `x` param prints it).
@@ -231,6 +250,10 @@ pub struct PeakRule {
     /// them).
     pub min: f64,
     pub max: f64,
+    /// Instead, by a choice param: its option's own span.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[facet(default)]
+    pub range: Option<PeakRange>,
     /// Quieter ones don't count, dB.
     #[serde(default = "peak_floor")]
     #[facet(default = peak_floor())]
@@ -299,6 +322,7 @@ impl PeakRule {
             feed: EntryId::new(feed),
             min,
             max,
+            range: None,
             floor: peak_floor(),
             prominence: peak_prominence(),
             spacing: peak_spacing(),

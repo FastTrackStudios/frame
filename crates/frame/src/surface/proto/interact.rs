@@ -252,6 +252,8 @@ pub enum Command {
     Edit { node: Uuid },
     /// Add an item where the menu was opened (a canvas's [`AddRule`]).
     Add,
+    /// Step a choice to its previous option, wrapping.
+    CycleBack { addr: ParamAddr },
 }
 
 /// A test of a param's value in engineering units (option index, 0/1, the
@@ -407,6 +409,11 @@ pub struct Interact {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     #[facet(default)]
     pub add: Vec<AddVariant>,
+    /// How far (px) a press moves before it drags: less is a click, and
+    /// changes nothing.
+    #[serde(default)]
+    #[facet(default)]
+    pub slop: f64,
 }
 
 impl Interact {

@@ -86,6 +86,9 @@ pub struct CurveInputs {
     pub x: Axis,
     /// How many points across the axis a smooth provider should return.
     pub samples: usize,
+    /// Whether [`Self::xs`] also has the exact place of every input called
+    /// `…freq`.
+    pub exact: bool,
 }
 
 impl CurveInputs {
@@ -96,6 +99,7 @@ impl CurveInputs {
             feeds: BTreeMap::new(),
             x,
             samples: 256,
+            exact: false,
         }
     }
 
@@ -120,9 +124,17 @@ impl CurveInputs {
     #[must_use]
     pub fn xs(&self) -> Vec<f64> {
         let n = self.samples.max(2);
-        (0..n)
+        let mut xs: Vec<f64> = (0..n)
             .map(|i| self.x.from_unit(i as f64 / (n - 1) as f64))
-            .collect()
+            .collect();
+        if self.exact {
+            let (lo, hi) = (xs[0], xs[n - 1]);
+            let at = self.values.iter().filter(|(k, _)| k.ends_with("freq"));
+            xs.extend(at.map(|(_, v)| *v).filter(|v| *v > lo && *v < hi));
+            xs.sort_by(f64::total_cmp);
+            xs.dedup();
+        }
+        xs
     }
 }
 

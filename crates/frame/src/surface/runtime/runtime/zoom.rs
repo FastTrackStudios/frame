@@ -49,6 +49,11 @@ pub(crate) struct Reach {
     grew: bool,
 }
 
+/// How far unit height `v` is past the edges of a range that grows.
+fn beyond(g: &Grow, v: f64) -> f64 {
+    (v - 1.0 + g.top).max(g.bottom - v)
+}
+
 impl Runtime {
     /// The span a control's zoom shows now.
     pub(super) fn zoom_span(&self, control: &Control) -> Option<f64> {
@@ -118,10 +123,11 @@ impl Runtime {
     /// Whether the pointer at `y`, off the top or bottom of `area`, still
     /// holds the handle: its range can widen, or just has.
     pub(super) fn within_reach(&self, control: &Control, area: Bounds, y: f64) -> bool {
-        let (Some((z, _)), Some(r)) = (self.growing(control), self.ui.reach) else {
+        let (Some((z, grow)), Some(r)) = (self.growing(control), self.ui.reach) else {
             return false;
         };
-        let out = (area.y - y).max(y - area.y - area.height) / area.height.max(1.0);
+        let v = 1.0 - (y - area.y) / area.height.max(1.0);
+        let out = beyond(grow, v);
         r.grew || out <= r.next || self.wider(z).is_some()
     }
 
@@ -163,7 +169,7 @@ impl Runtime {
         }
         let mut r = self.ui.reach?;
         let moving = self.zooms_moving();
-        let out = (r.v - 1.0).max(-r.v);
+        let out = beyond(grow, r.v);
         if out <= 0.0 {
             r.next = grow.margin;
             r.grew = false;

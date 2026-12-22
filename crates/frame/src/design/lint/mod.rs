@@ -316,6 +316,9 @@ impl Cx<'_> {
                 "give `sweep` distances above 0 and `fast` above `slow`",
             );
         }
+        if i.slop < 0.0 {
+            wrong("its slop is below 0", "give `slop` a distance in px");
+        }
         if i.sweep.is_some() && !matches!(control.kind, ControlKind::Knob { .. }) {
             wrong("only a knob has a sweep", "remove `sweep`");
         }
@@ -330,6 +333,17 @@ impl Cx<'_> {
     fn behaviors(&mut self, node: &Node, control: &Control) {
         self.transition(node, control);
         self.hands(node, control);
+        if let ControlKind::Handle { x_map, y_map, .. } = &control.kind
+            && x_map.scale.iter().chain(&y_map.scale).any(|s| s.by == 0.0)
+        {
+            self.push(
+                Severity::Error,
+                "handle-share",
+                node,
+                "it stands at no share of its value".into(),
+                "give `scale` a `by` other than 0".into(),
+            );
+        }
         for dim in control.peaks.iter().flat_map(|p| &p.dim) {
             self.names(node, "dims", NodeId(dim.node));
         }

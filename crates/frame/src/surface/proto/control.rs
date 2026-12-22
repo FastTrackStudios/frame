@@ -395,6 +395,22 @@ pub struct HandleAxis {
     /// the handle still follows them.
     pub after: Vec<ParamAddr>,
     pub shift: f64,
+    /// Where the handle stands for its value, as a share of it (the first
+    /// that holds; 1 when none does): an EQ shelf's dot at half its gain.
+    /// Dragging it, and adding an item where it was clicked, take the share
+    /// into account.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[facet(default)]
+    pub scale: Vec<Share>,
+}
+
+/// A share of a value, while a condition holds.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Facet)]
+pub struct Share {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[facet(default)]
+    pub when: Option<Condition>,
+    pub by: f64,
 }
 
 impl HandleAxis {
@@ -404,6 +420,7 @@ impl HandleAxis {
             axis,
             after: Vec::new(),
             shift: 0.0,
+            scale: Vec::new(),
         }
     }
 
@@ -741,6 +758,22 @@ pub struct Control {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[facet(default)]
     pub peaks: Option<PeakRule>,
+    /// How many points a `Curve` is drawn with (256 without). With it, the
+    /// exact place of every input called `…freq` is one of them, so a narrow
+    /// band is drawn to its tip.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[facet(default)]
+    pub samples: Option<u32>,
+    /// A `Plot` of a spectrum goes on at its first and last level to the
+    /// edges of a wider axis.
+    #[serde(default)]
+    #[facet(default)]
+    pub to_edges: bool,
+    /// Where a `ValueArc` starts, in the param's own units (without it: the
+    /// low end, or the middle of a bipolar param).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[facet(default)]
+    pub arc_from: Option<f64>,
 }
 
 /// 0 VU = −18 dBFS: the digital operating level every VU meter is
@@ -826,6 +859,9 @@ impl Control {
             between: None,
             draw: None,
             peaks: None,
+            samples: None,
+            to_edges: false,
+            arc_from: None,
         }
     }
 
@@ -874,6 +910,7 @@ impl Control {
             if let Command::Set { addr, .. }
             | Command::Toggle { addr }
             | Command::Cycle { addr }
+            | Command::CycleBack { addr }
             | Command::Invert { addr }
             | Command::Reset { addr } = c
             {
@@ -890,7 +927,9 @@ impl Control {
                 }
             }
             ControlKind::Handle { x_map, y_map, .. } => {
-                out.extend(x_map.after.iter().chain(&y_map.after))
+                out.extend(x_map.after.iter().chain(&y_map.after));
+                let shares = x_map.scale.iter().chain(&y_map.scale);
+                out.extend(shares.filter_map(|s| s.when.as_ref()).map(|c| &c.addr));
             }
             ControlKind::Repeat { used: Some(u), .. } => out.push(u),
             ControlKind::Canvas {

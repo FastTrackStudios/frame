@@ -154,6 +154,12 @@ pub fn expand(mut surface: Surface) -> (Surface, Expansion) {
                 };
                 node.children = src.children.iter().map(|c| instance_id(*c, n)).collect();
                 node.name = substitute(&src.name, n);
+                if !src.motion.is_empty()
+                    && let Ok(json) = serde_json::to_string(&src.motion)
+                    && let Ok(own) = serde_json::from_str(&substitute(&json, n))
+                {
+                    node.motion = own;
+                }
                 if let NodeKind::Text(t) = &mut node.kind {
                     t.characters = substitute(&t.characters, n);
                     for r in &mut t.runs {

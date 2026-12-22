@@ -322,6 +322,8 @@ plot (handles, curves, canvas) the same zoom.
 "zoom":{"param":"eq/range","spans":[3,6,12,30],"ease_ms":250,"easing":"cosine","grow":{"margin":0.05}}
 ```
 
+- `top`, `bottom`: where the edges are when they aren't the plot's own, as
+  fractions of its height (it goes on under a bar).
 - `margin`: how far past the edge the pointer goes first, as a fraction of the
   height; each further step takes as much again.
 
@@ -420,10 +422,27 @@ holds, and back when it does not, with other nodes fading on their own times:
 - `opens`: the `Menu` a press opens under the control. Click it and pick a
   row, or press, drag onto a row and let go; Space or Enter opens it too. The
   popover it is on stays up meanwhile.
+- `slop`: px a press moves before it drags; less is a click and changes
+  nothing.
 - `add` (a canvas): `[{"chord":{"option":true},"set":[{"addr":"eq/b{n}_dyn_range","value":-6}]}]`,
   what else a double-click with those keys held sets on the item it adds.
 - A menu row's `enabled` (a condition): dimmed and not to be picked while it
   does not hold.
+
+### Small things controls take
+
+- A `Handle` axis's `scale`: `[{"when":{"addr":"eq/b{n}_shape","any_of":[1,2]},"by":0.5}]`,
+  the share of its value it stands at (a shelf's dot at half its gain). Its
+  drag, and an item added under the pointer, follow.
+- A `Curve`'s `samples`: how many points it is drawn with (256). With it every
+  `…freq` input is one of them, so a narrow band is drawn to its tip.
+- A `Plot`'s `to_edges`: a spectrum goes on at its first and last level to the
+  edges of a wider axis.
+- `arc_from`: where a `ValueArc` starts, in the param's units.
+- `peaks.range`: `{"param":"eq/analyser_range","spans":[[-60,0],[-90,0]]}`, the
+  canvas's dB by a choice param, instead of `min` and `max`.
+- `{"CycleBack":{"addr":"…"}}`: a choice's previous option.
+- `{n}` works in the motions of a `Repeat`'s nodes.
 
 ## Motion (animation)
 

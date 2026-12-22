@@ -34,6 +34,9 @@ pub(crate) struct Press {
     /// Item of the pressed control (for deferred commands).
     pub item: Option<(NodeId, u32)>,
     pub mods: Modifiers,
+    /// How far it goes before it drags, and how far off that left it.
+    pub slop: f64,
+    pub off: Option<(f64, f64)>,
     /// The press only ran commands: no drag follows.
     pub inert: bool,
 }
@@ -1003,16 +1006,18 @@ impl Runtime {
                     let v = self.real(&a).unwrap_or(0.0);
                     self.set_real(&a, if v >= 0.5 { 0.0 } else { 1.0 }, t, &mut calls);
                 }
-                Command::Cycle { addr } => {
+                Command::Cycle { addr } | Command::CycleBack { addr } => {
                     let a = resolve(addr);
                     let count = match self.catalog.param(&a).map(|p| &p.kind) {
                         Some(ParamKind::Choice { options }) => options.len(),
                         Some(ParamKind::Toggle) => 2,
                         _ => 0,
                     };
+                    let back = matches!(c, Command::CycleBack { .. });
                     if count > 0 {
+                        let step = if back { count - 1 } else { 1 };
                         let v = self.real(&a).unwrap_or(0.0).round() as usize;
-                        self.set_real(&a, ((v + 1) % count) as f64, t, &mut calls);
+                        self.set_real(&a, ((v + step) % count) as f64, t, &mut calls);
                     }
                 }
                 Command::Invert { addr } => {
@@ -1180,9 +1185,38 @@ impl Runtime {
             .next();
         if let Some(id) = new {
             self.ui.selected = vec![id];
+            self.stand_at(id, (rule, n), (xv, yv), &mut calls, t);
         }
         self.update_active();
         (calls, new)
+    }
+
+    /// A new item whose handle stands at a share of its values: the handle
+    /// goes where the click was.
+    fn stand_at(
+        &mut self,
+        id: NodeId,
+        (rule, n): (&crate::surface::proto::AddRule, u32),
+        (xv, yv): (f64, f64),
+        calls: &mut Vec<EngineCall>,
+        t: f64,
+    ) {
+        let Some(ControlKind::Handle { x_map, y_map, .. }) =
+            self.surface.controls.get(&id).map(|c| &c.kind)
+        else {
+            return;
+        };
+        let shares = [self.share(x_map), self.share(y_map)];
+        for ((addr, v), by) in [(&rule.x, xv), (&rule.y, yv)].into_iter().zip(shares) {
+            let Some(a) = addr.as_ref().filter(|_| by != 1.0) else {
+                continue;
+            };
+            let a = ParamAddr::new(crate::surface::proto::substitute(&a.0, n));
+            // One a zone keeps at 0 stays there.
+            if self.real(&a).is_some_and(|now| now.abs() > 1e-9) {
+                self.set_real(&a, v / by, t, calls);
+            }
+        }
     }
 
     // ── pointer ───────────────────────────────────────────────────────────
@@ -1230,6 +1264,10 @@ impl Runtime {
             item: hit.and_then(|h| self.item_of(h)),
             inert: false,
             mods,
+            slop: hit
+                .and_then(|h| self.surface.controls.get(&h)?.interact.as_ref())
+                .map_or(0.0, |i| i.slop),
+            off: None,
         });
         self.ui.outside = None;
         self.ui.group = None;
@@ -1391,6 +1429,21 @@ impl Runtime {
         }
         if self.ui.press.as_ref().is_some_and(|p| p.inert) {
             return Vec::new();
+        }
+        // Not a drag until it has gone its slop; then it goes from here.
+        let mut input = input;
+        if let Some(p) = self.ui.press.as_mut().filter(|p| p.slop > 0.0) {
+            let (dx, dy) = (x - p.x, y - p.y);
+            if p.off.is_none() && dx.hypot(dy) > p.slop {
+                p.off = Some((dx, dy));
+            }
+            let Some((ox, oy)) = p.off else {
+                return Vec::new();
+            };
+            if let Input::Move { x, y, .. } = &mut input {
+                *x -= ox;
+                *y -= oy;
+            }
         }
         // Dragged out of its area: its item goes on release.
         if let Some(c) = self.surface.controls.get(&id)

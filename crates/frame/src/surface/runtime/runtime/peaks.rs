@@ -126,6 +126,17 @@ impl Runtime {
         Some((c, c.peaks.as_ref()?))
     }
 
+    /// The dB at the bottom and top of the canvas now.
+    fn peak_span(&self, rule: &PeakRule) -> (f64, f64) {
+        rule.range
+            .as_ref()
+            .and_then(|r| {
+                let i = self.real(&r.param)?.round().max(0.0) as usize;
+                r.spans.get(i.min(r.spans.len().checked_sub(1)?))
+            })
+            .map_or((rule.min, rule.max), |s| (s[0], s[1]))
+    }
+
     /// The latest frame of the rule's feed on the canvas's x axis.
     fn peak_points(&self, control: &Control, rule: &PeakRule, out: &mut Vec<(f64, f64)>) {
         out.clear();
@@ -202,10 +213,8 @@ impl Runtime {
             p.frame = self.stream_frames;
             self.peak_points(control, rule, points);
             find(points, rule, markers, found);
-            let axis = Axis::Linear {
-                min: rule.min,
-                max: rule.max,
-            };
+            let (min, max) = self.peak_span(rule);
+            let axis = Axis::Linear { min, max };
             // A peak stays in its marker as it wanders.
             for (u, db) in found.iter() {
                 let far = |q: &Option<Peak>| q.map_or(f64::MAX, |q| (q.u - u).abs());

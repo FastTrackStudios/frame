@@ -86,8 +86,12 @@ impl Runtime {
                 inputs,
                 series,
             } => {
-                let all =
-                    self.curve_series(provider, inputs, &Axis::Linear { min: 0.0, max: 1.0 })?;
+                let all = self.curve_series(
+                    provider,
+                    inputs,
+                    &Axis::Linear { min: 0.0, max: 1.0 },
+                    None,
+                )?;
                 let s = pick(&all, series.as_deref())?;
                 Some(s.points.iter().flat_map(|(x, y)| [*x, *y]).collect())
             }

@@ -7,7 +7,7 @@ fn growing() -> Zoom {
     let mut z = zoom();
     z.ease_ms = 200.0;
     z.easing = Easing::Cosine;
-    z.grow = Some(Grow { margin: 0.05 });
+    z.grow = Some(Grow::default());
     z
 }
 

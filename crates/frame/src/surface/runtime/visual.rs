@@ -31,6 +31,8 @@ pub struct ControlState {
     pub position: f64,
     /// Neutral at center: arcs grow from the middle.
     pub bipolar: bool,
+    /// Where the value arc starts (0..1), when it says.
+    pub arc_from: Option<f64>,
     /// Formatted value for `Value` slots.
     pub value_text: Option<String>,
     /// Parameter name for `Label` slots.
@@ -160,12 +162,9 @@ pub fn control_ops(
                 ));
             }
             SlotRole::ValueArc => {
-                let (from, to) = if state.bipolar {
-                    (0.5, state.position)
-                } else {
-                    (0.0, state.position)
-                };
-                arc_ops(&mut ops, node, sweep, from, to);
+                let start = if state.bipolar { 0.5 } else { 0.0 };
+                let from = state.arc_from.unwrap_or(start);
+                arc_ops(&mut ops, node, sweep, from, state.position);
             }
             SlotRole::ModArc => match state.mod_range {
                 Some((lo, hi)) => arc_ops(&mut ops, node, sweep, lo, hi),

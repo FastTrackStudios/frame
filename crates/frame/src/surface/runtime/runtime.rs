@@ -672,7 +672,7 @@ impl Runtime {
                 };
                 let n = values.len();
                 let last = (n.max(2) - 1) as f64;
-                values
+                let mut points: Vec<(f64, f64)> = values
                     .iter()
                     .enumerate()
                     .map(|(i, v)| {
@@ -686,7 +686,16 @@ impl Runtime {
                         };
                         (u, y.to_unit(*v))
                     })
-                    .collect()
+                    .collect();
+                if control.to_edges && spectrum {
+                    if let Some(first) = points.first().copied().filter(|p| p.0 > 0.0) {
+                        points.insert(0, (0.0, first.1));
+                    }
+                    if let Some(last) = points.last().copied().filter(|p| p.0 < 1.0) {
+                        points.push((1.0, last.1));
+                    }
+                }
+                points
             }
         };
         Some(Trace {
@@ -704,6 +713,7 @@ impl Runtime {
         provider: &str,
         inputs: &[crate::surface::proto::CurveInput],
         x: &Axis,
+        samples: Option<u32>,
     ) -> Option<Arc<Vec<Series>>> {
         let own = || inputs.iter().filter(|i| i.name != "marker");
         let read = |source: &InputSource| match source {
@@ -717,6 +727,7 @@ impl Runtime {
         let mut which = std::collections::hash_map::DefaultHasher::new();
         provider.hash(&mut which);
         hash_axis(x, &mut which);
+        samples.hash(&mut which);
         let mut key = which.clone();
         let mut live = animated;
         for input in own() {
@@ -754,6 +765,10 @@ impl Runtime {
             }
         }
         let mut args = CurveInputs::new(x.clone());
+        if let Some(n) = samples {
+            args.samples = n.clamp(2, 8192) as usize;
+            args.exact = true;
+        }
         for input in own() {
             if let Some(v) = read(&input.source) {
                 args.values.insert(input.name.clone(), v);
@@ -797,17 +812,18 @@ impl Runtime {
     /// for other controls or an unknown provider).
     #[must_use]
     pub fn curve(&self, id: NodeId) -> Option<Series> {
+        let control = self.surface.controls.get(&id)?;
         let ControlKind::Curve {
             provider,
             inputs,
             series,
             x,
             ..
-        } = &self.surface.controls.get(&id)?.kind
+        } = &control.kind
         else {
             return None;
         };
-        let all = self.curve_series(provider, inputs, x)?;
+        let all = self.curve_series(provider, inputs, x, control.samples)?;
         pick(&all, series.as_deref()).cloned()
     }
 
@@ -823,7 +839,7 @@ impl Runtime {
         else {
             return None;
         };
-        let all = self.curve_series(provider, inputs, x)?;
+        let all = self.curve_series(provider, inputs, x, control.samples)?;
         let s = pick(&all, series.as_deref())?;
         let y = &self.zoomed_range(control, y);
         let points: Vec<(f64, f64)> = s
@@ -838,7 +854,7 @@ impl Runtime {
             } else {
                 &b.inputs
             };
-            let all = self.curve_series(name, args, x);
+            let all = self.curve_series(name, args, x, control.samples);
             let s = all.as_ref().and_then(|a| pick(a, b.series.as_deref()));
             Arc::new(s.map_or_else(Vec::new, |s| {
                 s.points
@@ -867,6 +883,25 @@ impl Runtime {
         })
     }
 
+    /// Where a handle stands for its value now, as a share of it.
+    pub(super) fn share(&self, map: &HandleAxis) -> f64 {
+        map.scale
+            .iter()
+            .find(|s| s.when.as_ref().is_none_or(|w| self.holds(w)))
+            .map(|s| s.by)
+            .filter(|by| *by != 0.0)
+            .unwrap_or(1.0)
+    }
+
+    fn arc_from(&self, control: &Control) -> Option<f64> {
+        let b = control.binding.as_ref()?;
+        let Source::Param { addr } = &b.source else {
+            return None;
+        };
+        let n = self.normalized(addr, control.arc_from?)?;
+        Some(b.to_position(n).clamp(0.0, 1.0))
+    }
+
     /// One handle axis's place (unit), or `None` when it doesn't move.
     fn handle_axis(&self, b: Option<&Binding>, map: &HandleAxis) -> Option<f64> {
         if !map.follows(b.is_some()) {
@@ -877,6 +912,7 @@ impl Runtime {
             _ => 0.0,
         };
         let after: f64 = map.after.iter().filter_map(|a| self.real(a)).sum();
+        let bound = bound * self.share(map);
         Some(map.axis.to_unit(bound + after + map.shift).clamp(0.0, 1.0))
     }
 
@@ -994,7 +1030,7 @@ impl Runtime {
                         continue;
                     };
                     let after: f64 = map.after.iter().filter_map(|a| self.real(a)).sum();
-                    let real = map.axis.from_unit(unit) - after - map.shift;
+                    let real = (map.axis.from_unit(unit) - after - map.shift) / self.share(map);
                     if let Some(n) = self.normalized(addr, real) {
                         let position = b.to_position(n);
                         self.send(b, position, phase, t, calls);
@@ -1634,6 +1670,7 @@ impl Runtime {
                     lit,
                     position: self.position(id, control),
                     bipolar: info.is_some_and(|p| p.bipolar),
+                    arc_from: self.arc_from(control),
                     value_text: info.map(|p| p.display_as(value, control.format.as_ref())),
                     label_text: info
                         .map(|p| p.short_name.clone().unwrap_or_else(|| p.name.clone())),

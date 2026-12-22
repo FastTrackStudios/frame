@@ -7,6 +7,7 @@ mod draw;
 mod feeds;
 mod hands;
 mod peaks;
+mod places;
 mod popover;
 mod stretch;
 mod transition;
