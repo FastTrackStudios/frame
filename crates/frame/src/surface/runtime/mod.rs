@@ -11,6 +11,7 @@
 
 pub mod coalesce;
 pub mod curves;
+pub mod fit;
 pub mod gesture;
 pub mod meter;
 pub mod plot;
@@ -21,6 +22,7 @@ pub mod visual_ui;
 pub mod viz_curves;
 
 pub use curves::{CurveInputs, CurveRegistry, Series};
+pub use fit::{FitInputs, FitItem, FitRegistry};
 pub use gesture::{Bounds, Input, Key, Modifiers};
 pub use runtime::text::{EditView, TextMeasure};
 pub use runtime::{EngineCall, Runtime, Surface};

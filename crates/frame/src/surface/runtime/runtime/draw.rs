@@ -10,7 +10,7 @@ use super::Runtime;
 use crate::surface::runtime::visual::ControlState;
 use crate::surface::runtime::visual_ui::{Interaction, ramp};
 
-fn set(id: NodeId, prop: Prop) -> Op {
+pub(super) fn set(id: NodeId, prop: Prop) -> Op {
     Op::Set { id, prop }
 }
 
@@ -21,6 +21,9 @@ impl Runtime {
     pub fn state(&self, id: NodeId, control: &Control, t: f64) -> ControlState {
         let mut s = self.base_state(id, control, t);
         s.ui = self.interaction(id, control, s.position);
+        if matches!(control.kind, ControlKind::Canvas { .. }) {
+            s.trace = self.drawn_trace(id);
+        }
         if let Some(Binding {
             source: Source::Param { addr },
             ..
@@ -183,6 +186,7 @@ impl Runtime {
             }
         }
         let _ = scene.transact(ops);
+        self.dim_drawing(scene);
         let floating: Vec<NodeId> = up
             .into_iter()
             .chain(self.ui.menus.iter().map(|m| m.node))

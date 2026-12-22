@@ -27,7 +27,7 @@ use crate::surface::proto::{
     Binding, Catalog, ControlKind, EntryId, InputSource, ParamAddr, ParamValue, Source, StreamFrame,
 };
 use crate::surface::runtime::{
-    Bounds, CurveRegistry, EngineCall, Input, Modifiers, Runtime, Surface,
+    Bounds, CurveRegistry, EngineCall, FitRegistry, Input, Modifiers, Runtime, Surface,
 };
 use kurbo::Affine;
 
@@ -220,6 +220,7 @@ pub struct Embed {
     host: EmbedHost,
     catalog: Catalog,
     curves: CurveRegistry,
+    fits: FitRegistry,
     runtime: Runtime,
     page: NodeId,
     derived: Vec<Derived>,
@@ -270,6 +271,7 @@ impl Embed {
             host,
             catalog,
             curves,
+            fits: FitRegistry::builtin(),
             runtime,
             page: built.page,
             derived: built.derived,
@@ -296,6 +298,20 @@ impl Embed {
         self.font = font;
         self.dirty = true;
         self
+    }
+
+    /// Register (or override) a fitter: what a path drawn on a canvas is
+    /// turned into items by.
+    pub fn register_fit(
+        &mut self,
+        name: &str,
+        f: impl Fn(&crate::surface::runtime::FitInputs<'_>) -> Vec<crate::surface::runtime::FitItem>
+        + Send
+        + Sync
+        + 'static,
+    ) {
+        self.fits.register(name, f);
+        *self.runtime.fits_mut() = self.fits.clone();
     }
 
     /// Register (or override) a curve provider — session's
@@ -408,6 +424,7 @@ impl Embed {
         let built = self.view.build(&BuildCtx::new(self.size, self.values()));
         let mut runtime =
             Runtime::new(built.surface, self.catalog.clone()).with_curves(self.curves.clone());
+        *runtime.fits_mut() = self.fits.clone();
         runtime.apply_values(values);
         for f in self.frames.values() {
             runtime.apply_frame(f.clone(), 0.0);

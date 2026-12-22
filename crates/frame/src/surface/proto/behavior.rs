@@ -6,6 +6,8 @@
 //!   fades, waits, and holds still while it is being used.
 //! - [`Grow`]: a vertical range that widens while a handle is dragged past
 //!   its edge.
+//! - [`DrawRule`]: freehand drawing on a [`Canvas`](crate::surface::proto::ControlKind::Canvas),
+//!   handed over as one edit or fitted into items ([`FitRule`]).
 //! - [`CurveRef`]: the other edge of a [`Curve`](crate::surface::proto::ControlKind::Curve)'s
 //!   filled region.
 //!
@@ -14,7 +16,12 @@
 use facet::Facet;
 use serde::{Deserialize, Serialize};
 
-use super::{BindingIssue, Control, ControlKind, CurveInput};
+use uuid::Uuid;
+
+use super::{
+    Assign, BindingIssue, Catalog, Chord, Command, Condition, Control, ControlKind, CurveInput,
+    EntryId, ParamAddr,
+};
 
 pub use crate::motion::proto::Easing;
 
@@ -96,6 +103,118 @@ impl Default for Grow {
     }
 }
 
+/// A point of a drawn path, in the canvas's axis units (Hz, dB).
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize, Facet)]
+pub struct PathPoint {
+    pub x: f64,
+    pub y: f64,
+}
+
+/// What kind of path a canvas draws.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, Facet)]
+#[repr(u8)]
+pub enum DrawMode {
+    /// One height for each x: drawing back takes back what is past the
+    /// pointer (a frequency response, a waveshape).
+    #[default]
+    Function,
+    /// Anywhere, any number of times.
+    Free,
+}
+
+/// A node that fades to `opacity` (of its own) while something else has the
+/// eye.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Facet)]
+pub struct Dim {
+    pub node: Uuid,
+    pub opacity: f64,
+}
+
+/// Freehand drawing on a canvas: a press while `when` holds (over anything
+/// on it but a popover), or on its empty space with `chord`, starts a path;
+/// the canvas's `Trace` slots show it, `dim` fades other parts, Escape drops
+/// it. Let go, it goes to the engine's `action` as one edit
+/// ([`SurfaceEngine::draw`](crate::surface::proto::SurfaceEngine::draw)), or
+/// through `fit` into items, or both; then `then` runs.
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize, Facet)]
+pub struct DrawRule {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[facet(default)]
+    pub when: Option<Condition>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[facet(default)]
+    pub chord: Option<Chord>,
+    #[serde(default)]
+    #[facet(default)]
+    pub mode: DrawMode,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[facet(default)]
+    pub action: Option<EntryId>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[facet(default)]
+    pub fit: Option<FitRule>,
+    /// Run after (a "draw" toggle turned off again).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[facet(default)]
+    pub then: Vec<Command>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[facet(default)]
+    pub dim: Vec<Dim>,
+    /// Dim as long as `when` holds, not only while a path is drawn.
+    #[serde(default)]
+    #[facet(default)]
+    pub dim_armed: bool,
+    /// How long the dimming takes, ms.
+    #[serde(default)]
+    #[facet(default)]
+    pub fade_ms: f64,
+    /// A longer path is thinned.
+    #[serde(default = "draw_points")]
+    #[facet(default = draw_points())]
+    pub max_points: u32,
+}
+
+fn draw_points() -> u32 {
+    1024
+}
+
+/// Which param of an item takes a field of a fitter's.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Facet)]
+pub struct FitField {
+    pub name: String,
+    pub addr: ParamAddr,
+}
+
+/// A path turned into items of a [`Repeat`](ControlKind::Repeat): the
+/// `provider` named (in the runtime's fit registry) answers with items, and
+/// each takes a free one, reset, `set` applied, its `fields` set.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Facet)]
+pub struct FitRule {
+    pub provider: String,
+    pub repeat: Uuid,
+    /// At most this many (0: as many as are free).
+    #[serde(default)]
+    #[facet(default)]
+    pub max: u32,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[facet(default)]
+    pub inputs: Vec<CurveInput>,
+    pub fields: Vec<FitField>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[facet(default)]
+    pub set: Vec<Assign>,
+    /// The items in use go first.
+    #[serde(default)]
+    #[facet(default)]
+    pub replace: bool,
+}
+
+/// The fitters frame ships, with the fields each gives an item.
+pub const BUILTIN_FITS: &[(&str, &[&str])] = &[
+    ("eq.bands", &["freq", "gain", "q", "shape", "slope_index"]),
+    ("points", &["x", "y"]),
+];
+
 /// Another curve over the same axes: with one on a
 /// [`Curve`](ControlKind::Curve) ([`Control::between`]) its `Area` slots fill
 /// the region between the two (a band's dynamic range) instead of down to
@@ -138,10 +257,43 @@ impl Control {
     }
 
     /// What is wrong with the behaviours added to this control.
-    pub(super) fn check_behaviors(&self, issues: &mut Vec<BindingIssue>) {
+    pub(super) fn check_behaviors(&self, catalog: &Catalog, issues: &mut Vec<BindingIssue>) {
+        if let Some(d) = &self.draw {
+            let actions = d.action.iter().chain(d.then.iter().filter_map(|c| match c {
+                Command::Invoke { id } => Some(id),
+                _ => None,
+            }));
+            for id in actions.filter(|id| catalog.action(id).is_none()) {
+                issues.push(BindingIssue::UnknownAction { id: id.clone() });
+            }
+        }
         let mut wrong = |detail: String| issues.push(BindingIssue::Mismatch { detail });
         if self.between.is_some() && !matches!(self.kind, ControlKind::Curve { .. }) {
             wrong("only a curve fills between two curves".into());
+        }
+        if let Some(d) = &self.draw {
+            if !matches!(self.kind, ControlKind::Canvas { .. }) {
+                wrong("only a canvas is drawn on".into());
+            }
+            if d.when.is_none() && d.chord.is_none() {
+                wrong("a draw rule needs a `when` or a `chord` to start".into());
+            }
+            if d.action.is_none() && d.fit.is_none() {
+                wrong("a drawn path goes nowhere: name an `action` or a `fit`".into());
+            }
+            if let Some(f) = &d.fit
+                && let Some((_, known)) = BUILTIN_FITS.iter().find(|(n, _)| *n == f.provider)
+            {
+                for field in f.fields.iter().filter(|x| !known.contains(&&*x.name)) {
+                    wrong(format!("`{}` has no field `{}`", f.provider, field.name));
+                }
+            }
+            if !(d.fade_ms.is_finite() && d.fade_ms >= 0.0) {
+                wrong(format!(
+                    "draw `fade_ms` is {}; it is a time in ms",
+                    d.fade_ms
+                ));
+            }
         }
         if let Some(z) = &self.zoom {
             if !(z.ease_ms.is_finite() && z.ease_ms >= 0.0) {

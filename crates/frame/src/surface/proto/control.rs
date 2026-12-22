@@ -10,7 +10,7 @@ use facet::Facet;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
-use crate::surface::proto::behavior::{CurveRef, Presence};
+use crate::surface::proto::behavior::{CurveRef, DrawRule, Presence};
 use crate::surface::proto::curve::Curve;
 use crate::surface::proto::interact::{
     AddRule, ClickAction, Command, Condition, Interact, MenuItem, Placement, Show, Zoom,
@@ -683,6 +683,10 @@ pub struct Control {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[facet(default)]
     pub between: Option<CurveRef>,
+    /// Freehand drawing on a canvas.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[facet(default)]
+    pub draw: Option<DrawRule>,
 }
 
 /// 0 VU = −18 dBFS: the digital operating level every VU meter is
@@ -766,6 +770,7 @@ impl Control {
             tint: Vec::new(),
             presence: None,
             between: None,
+            draw: None,
         }
     }
 
@@ -880,6 +885,20 @@ impl Control {
         if let Some(c) = &self.show_if {
             out.push(&c.addr);
         }
+        if let Some(d) = &self.draw {
+            out.extend(d.when.iter().map(|c| &c.addr));
+            for c in &d.then {
+                cmd(c, &mut out);
+            }
+            if let Some(f) = &d.fit {
+                out.extend(f.fields.iter().map(|x| &x.addr));
+                out.extend(f.set.iter().map(|x| &x.addr));
+                out.extend(f.inputs.iter().filter_map(|i| match &i.source {
+                    InputSource::Param { addr } => Some(addr),
+                    _ => None,
+                }));
+            }
+        }
         if let Some(z) = &self.zoom {
             out.push(&z.param);
         }
@@ -980,7 +999,7 @@ impl Control {
                 detail: format!("zoom follows `{}`, which is not a choice", z.param),
             });
         }
-        self.check_behaviors(&mut issues);
+        self.check_behaviors(catalog, &mut issues);
         let has_commands = self.interact.as_ref().is_some_and(|i| !i.press.is_empty());
         match &self.kind {
             ControlKind::Repeat { .. }

@@ -106,6 +106,10 @@ pub(crate) struct Ui {
     pub pointer_in_popover: Option<NodeId>,
     /// The latest input time (ms).
     pub clock: f64,
+    /// A path being drawn on a canvas.
+    pub drawing: Option<super::drawing::Drawing>,
+    /// How far each drawn-on canvas has dimmed the rest.
+    pub dims: HashMap<NodeId, super::ramp::Ramp>,
     /// A drag on a range that grows.
     pub reach: Option<super::zoom::Reach>,
     /// Popovers with a [`Presence`](crate::surface::proto::Presence): what
@@ -129,6 +133,8 @@ impl Ui {
         self.marquee = None;
         self.menus.retain(|m| alive(&m.node));
         self.shown.retain(|id, _| alive(id));
+        self.dims.retain(|id, _| alive(id));
+        self.drawing = self.drawing.take().filter(|d| alive(&d.canvas));
         if self.edit.as_ref().is_some_and(|e| !alive(&e.node)) {
             self.edit = None;
         }
@@ -145,7 +151,7 @@ pub fn chord(mods: Modifiers) -> Chord {
     }
 }
 
-fn inside(b: &Bounds, x: f64, y: f64) -> bool {
+pub(super) fn inside(b: &Bounds, x: f64, y: f64) -> bool {
     x >= b.x && y >= b.y && x <= b.x + b.width && y <= b.y + b.height
 }
 
@@ -1031,28 +1037,10 @@ impl Runtime {
         let Some(tpl) = self.expansion.templates.get(&template).cloned() else {
             return (calls, None);
         };
-        let Some(n) = (tpl.first..tpl.first + tpl.count).find(|n| !self.item_used(template, *n))
-        else {
+        // A clean slate: every param of the item back to its default.
+        let Some(n) = self.take_item(template, t, &mut calls) else {
             return (calls, None);
         };
-        // A clean slate: every param of the item back to its default.
-        if let Some(prefix) = tpl.family_prefix(n) {
-            let family: Vec<(ParamAddr, f64, bool)> = self
-                .catalog
-                .params
-                .iter()
-                .filter(|p| p.addr.0.starts_with(&prefix))
-                .map(|p| (p.addr.clone(), p.default, p.kind == ParamKind::Text))
-                .collect();
-            for (addr, default, text) in family {
-                if text {
-                    self.set_text(&addr, String::new(), &mut calls);
-                } else {
-                    let b = Binding::param(addr.0.clone());
-                    self.send(&b, default, EditPhase::End, t, &mut calls);
-                }
-            }
-        }
         let resolve = |a: &ParamAddr| ParamAddr::new(crate::surface::proto::substitute(&a.0, n));
         let y_axis = self.zoomed_axis(&control, y);
         let (xv, yv) = (
@@ -1122,7 +1110,8 @@ impl Runtime {
                 }
             }
         }
-        let hit = self.hit(x, y);
+        let drawn_on = self.draws_at(self.hit(x, y), (x, y), mods);
+        let hit = drawn_on.or_else(|| self.hit(x, y));
         if let Some(e) = &self.ui.edit
             && hit != Some(e.node)
         {
@@ -1147,6 +1136,10 @@ impl Runtime {
             self.update_active();
             return calls;
         };
+        if drawn_on.is_some() {
+            self.begin_drawing(id, x, y);
+            return calls;
+        }
         self.ui.focus = Some(id);
         let Some(control) = self.surface.controls.get(&id).cloned() else {
             return calls;
@@ -1236,6 +1229,9 @@ impl Runtime {
             self.update_active();
             return Vec::new();
         };
+        if self.go_on_drawing(x, y) {
+            return Vec::new();
+        }
         if let Some(m) = &mut self.ui.marquee {
             m.to = (x, y);
             let (x0, x1) = (m.from.0.min(x), m.from.0.max(x));
@@ -1291,6 +1287,10 @@ impl Runtime {
         let Some(id) = self.captured else {
             return calls;
         };
+        if self.ui.drawing.is_some() {
+            self.captured = None;
+            return self.end_drawing(input, t);
+        }
         let inert = press.as_ref().is_some_and(|p| p.inert);
         if !inert {
             calls.extend(self.feed(id, input, t));
@@ -1328,6 +1328,9 @@ impl Runtime {
         let Some(id) = self.captured else {
             return Vec::new();
         };
+        if self.ui.drawing.is_some() {
+            return Vec::new();
+        }
         let Some(control) = self.surface.controls.get(&id).cloned() else {
             return Vec::new();
         };
@@ -1862,6 +1865,10 @@ impl Runtime {
     }
 
     fn route_key(&mut self, key: Key, mods: Modifiers, t: f64) -> Option<Vec<EngineCall>> {
+        if key == Key::Escape && self.drop_drawing() {
+            self.captured = None;
+            return Some(Vec::new());
+        }
         if self.ui.edit.is_some() {
             return Some(self.edit_key(key, mods));
         }

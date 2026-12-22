@@ -53,6 +53,9 @@ pub mod text;
 mod draw;
 // Popovers over time: fades, delays, holding still while used.
 mod presence;
+// Freehand drawing on a canvas.
+mod drawing;
+mod ramp;
 // Vertical ranges over time, and grown by a drag.
 mod zoom;
 // Shader nodes' live inputs.
@@ -109,6 +112,11 @@ pub enum EngineCall {
         addr: ParamAddr,
         text: String,
     },
+    /// A path drawn on a canvas, in its axis units.
+    Draw {
+        action: EntryId,
+        path: Vec<crate::surface::proto::PathPoint>,
+    },
 }
 
 pub struct Runtime {
@@ -132,6 +140,7 @@ pub struct Runtime {
     /// Time plots' rings (x = `Axis::Time`), newest last.
     histories: HashMap<NodeId, VecDeque<f64>>,
     curves: CurveRegistry,
+    fits: crate::surface::runtime::fit::FitRegistry,
     curve_cache: Mutex<CurveCache>,
     /// The surface's motions (stateful; stepped by `frame`).
     motion: std::sync::Mutex<crate::motion::runtime::Animator>,
@@ -154,6 +163,8 @@ pub struct Runtime {
     /// Ranges that ease ([`crate::surface::proto::Zoom::ease_ms`]), and where each is.
     eased: Vec<crate::surface::proto::Zoom>,
     spans: HashMap<ParamAddr, zoom::Span>,
+    /// Canvases that are drawn on.
+    drawers: Vec<NodeId>,
     /// Popovers with a presence.
     presences: Vec<NodeId>,
 }
@@ -189,6 +200,12 @@ impl Runtime {
             .filter(|(_, c)| c.presence.is_some())
             .map(|(id, _)| *id)
             .collect();
+        let drawers = surface
+            .controls
+            .iter()
+            .filter(|(_, c)| c.draw.is_some())
+            .map(|(id, _)| *id)
+            .collect();
         let eased = Self::eased_zooms(surface.controls.iter());
         Self {
             eased,
@@ -207,6 +224,8 @@ impl Runtime {
             meter_scale: MeterScale::default(),
             histories: HashMap::new(),
             curves: CurveRegistry::builtin(),
+            fits: crate::surface::runtime::fit::FitRegistry::builtin(),
+            drawers,
             curve_cache: Mutex::new(CurveCache::default()),
             motion,
             hovered: None,
@@ -227,6 +246,7 @@ impl Runtime {
         self.set_now(t);
         self.step_zooms();
         self.step_presence();
+        self.step_drawing();
     }
 
     /// Whether the interface itself is moving (a popover fading, a range easing),
@@ -234,7 +254,7 @@ impl Runtime {
     /// still while nothing plays draws these all the same.
     #[must_use]
     pub fn transitioning(&self) -> bool {
-        self.presence_moving() || self.zooms_moving()
+        self.presence_moving() || self.zooms_moving() || self.drawing_moves()
     }
 
     /// What the interface shows beyond its values: a host that draws only on
@@ -277,6 +297,11 @@ impl Runtime {
     pub fn curves_mut(&mut self) -> &mut CurveRegistry {
         self.cache().results.clear();
         &mut self.curves
+    }
+
+    /// The fitters a drawn path may go through (an engine's own go here).
+    pub fn fits_mut(&mut self) -> &mut crate::surface::runtime::fit::FitRegistry {
+        &mut self.fits
     }
 
     /// How many times a curve provider has run (memoised curves only run

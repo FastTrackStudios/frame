@@ -3,5 +3,6 @@
 
 mod between;
 mod common;
+mod draw;
 mod popover;
 mod zoom;

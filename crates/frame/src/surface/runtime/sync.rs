@@ -63,6 +63,7 @@ impl<E: SurfaceEngine> Engine for Local<'_, E> {
             EngineCall::Invoke { action } => self.0.invoke(action),
             EngineCall::Select { collection, index } => self.0.select(collection, index),
             EngineCall::SetText { addr, text } => self.0.set_text(addr, text),
+            EngineCall::Draw { action, path } => self.0.draw(action, path),
         };
         r.map_err(|e| EngineError(e.to_string()))
     }

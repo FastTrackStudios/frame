@@ -325,6 +325,29 @@ plot (handles, curves, canvas) the same zoom.
 - `margin`: how far past the edge the pointer goes first, as a fraction of the
   height; each further step takes as much again.
 
+### Drawing on a canvas (`draw`)
+
+A `Canvas` with a `draw` rule takes a freehand path. While `when` holds (a
+"draw" toggle) a press anywhere on it starts one; so does a press on its empty
+space with `chord`. Its `Trace` slots show the path as it is drawn; Escape
+drops it. Let go, the path leaves as one edit, in the canvas's axis units.
+
+```jsx
+"slots":[{"role":"Trace","node":"…"}],
+"draw":{"when":{"addr":"eq/drawing","at_least":0.5},"mode":"Function","action":"eq/draw","dim":[{"node":"…","opacity":0.2}],"fade_ms":150,"then":[{"Set":{"addr":"eq/drawing","value":0}}]}
+```
+
+- `mode`: `Function` (one height per x; drawing back takes back what is past
+  the pointer) or `Free`.
+- `action`: the engine action the path goes to (`SurfaceEngine::draw`).
+- `fit`: turns the path into items of a `Repeat` instead (or as well):
+  `{"provider":"eq.bands","repeat":"…","max":8,"replace":true,"fields":[{"name":"freq","addr":"eq/b{n}_freq"},…],"set":[…]}`.
+  Fitters: `eq.bands` (fields `freq`, `gain`, `q`, `shape`, `slope_index`;
+  input `tolerance`, dB) and `points` (`x`, `y`). An engine may register more.
+- `dim`: nodes that fade to a share of their opacity while a path is drawn
+  (`dim_armed`: as long as `when` holds). `then`: commands run after.
+- `max_points` (1024): a longer path is thinned.
+
 ## Motion (animation)
 
 `motion={[…]}` (or one `motion={{…}}`) animates a node. Each motion writes

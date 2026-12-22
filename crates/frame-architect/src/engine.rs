@@ -13,8 +13,8 @@
 //! trait follows for every core engine.
 
 use frame::surface::proto::{
-    Catalog, EditPhase, EntryId, FeedInfo, FeedRequest, ParamAddr, ParamValue, StreamFrame,
-    SurfaceError, TextValue,
+    Catalog, EditPhase, EntryId, FeedInfo, FeedRequest, ParamAddr, ParamValue, PathPoint,
+    StreamFrame, SurfaceError, TextValue,
 };
 
 /// An engine, as a surface sees it, as a vox service (see the module docs).
@@ -36,6 +36,8 @@ pub trait SurfaceEngine {
     fn texts(&self) -> Vec<TextValue>;
     /// Set a text parameter (a band's name).
     fn set_text(&self, addr: ParamAddr, text: String) -> Result<(), SurfaceError>;
+    /// Take a path drawn on a canvas, in its axis units (see the core trait).
+    fn draw(&self, action: EntryId, path: Vec<PathPoint>) -> Result<(), SurfaceError>;
     /// Parameter changes from anywhere (other surfaces, MIDI, automation).
     #[subscribe]
     fn param_changes(&self) -> ParamValue;
@@ -69,5 +71,8 @@ impl<E: frame::surface::proto::SurfaceEngine> SurfaceEngine for E {
     }
     fn set_text(&self, addr: ParamAddr, text: String) -> Result<(), SurfaceError> {
         frame::surface::proto::SurfaceEngine::set_text(self, addr, text)
+    }
+    fn draw(&self, action: EntryId, path: Vec<PathPoint>) -> Result<(), SurfaceError> {
+        frame::surface::proto::SurfaceEngine::draw(self, action, path)
     }
 }

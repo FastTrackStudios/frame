@@ -31,7 +31,8 @@ use std::collections::{BTreeMap, HashMap};
 use crate::document::proto::{Color, Node, NodeId, PaintKind, Scene};
 use crate::render::LayoutBox;
 use crate::surface::proto::{
-    BUILTIN_CURVES, Catalog, Control, ControlKind, CurveInput, MidiMessage, SlotRole, Source,
+    BUILTIN_CURVES, BUILTIN_FITS, Catalog, Control, ControlKind, CurveInput, MidiMessage, SlotRole,
+    Source,
 };
 use facet::Facet;
 use serde::{Deserialize, Serialize};
@@ -110,6 +111,7 @@ pub fn lint(scene: &Scene, catalog: &Catalog, config: &Config) -> Vec<Issue> {
     for (node, control) in &controls {
         cx.binding(node, control);
         cx.curve(node, control);
+        cx.behaviors(node, control);
         cx.handle(node, control);
         cx.slots(node, control);
         cx.touch(node, control);
@@ -232,6 +234,66 @@ impl Cx<'_> {
                     "add an Area slot pointing at a child vector".into(),
                 );
             }
+        }
+    }
+
+    /// The nodes a behaviour names are in the document, and what it adds
+    /// items to is a repeat.
+    fn behaviors(&mut self, node: &Node, control: &Control) {
+        let Some(d) = &control.draw else {
+            return;
+        };
+        for dim in &d.dim {
+            self.names(node, "dims", NodeId(dim.node));
+        }
+        if let Some(f) = &d.fit {
+            self.repeats(node, "fits into", NodeId(f.repeat));
+            if !BUILTIN_FITS.iter().any(|(n, _)| *n == f.provider) {
+                self.push(
+                    Severity::Warning,
+                    "fit-provider",
+                    node,
+                    format!(
+                        "no builtin fitter `{}`; it fits only where an engine registers one",
+                        f.provider
+                    ),
+                    format!(
+                        "use a builtin{}",
+                        nearest(&f.provider, BUILTIN_FITS.iter().map(|(n, _)| *n))
+                    ),
+                );
+            }
+        }
+    }
+
+    fn names(&mut self, node: &Node, does: &str, id: NodeId) -> bool {
+        let there = self.scene.node(id).is_some();
+        if !there {
+            self.push(
+                Severity::Error,
+                "behavior-node",
+                node,
+                format!("it {does} {id}, which is not in the document"),
+                "name a node of this document by its id".into(),
+            );
+        }
+        there
+    }
+
+    fn repeats(&mut self, node: &Node, does: &str, id: NodeId) {
+        let is = |s: &Scene| {
+            s.node(id)
+                .and_then(|n| n.control.as_ref())
+                .is_some_and(|c| matches!(c.kind, ControlKind::Repeat { .. }))
+        };
+        if self.names(node, does, id) && !is(self.scene) {
+            self.push(
+                Severity::Error,
+                "behavior-node",
+                node,
+                format!("it {does} {id}, which is not a repeat"),
+                "name the node whose control is the `Repeat`".into(),
+            );
         }
     }
 

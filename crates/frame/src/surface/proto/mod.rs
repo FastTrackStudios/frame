@@ -90,8 +90,8 @@ pub mod engine {
     //! `#[architect::rpc]` trait of the same name, implemented for every
     //! engine here) and adds the push streams (`param_changes`, `telemetry`).
     use super::{
-        Catalog, EditPhase, EntryId, FeedInfo, FeedRequest, ParamAddr, ParamValue, SurfaceError,
-        TextValue,
+        Catalog, EditPhase, EntryId, FeedInfo, FeedRequest, ParamAddr, ParamValue, PathPoint,
+        SurfaceError, TextValue,
     };
 
     /// An engine, as a surface sees it. Backends implement it synchronously
@@ -131,6 +131,13 @@ pub mod engine {
                         .ok_or_else(|| SurfaceError::UnknownFeed(r.id.0.clone()))
                 })
                 .collect()
+        }
+        /// Take a path drawn on a canvas, in its axis units (a function's
+        /// left to right), for `action`: one edit, undone as one. The
+        /// default knows no such action.
+        fn draw(&self, action: EntryId, path: Vec<PathPoint>) -> Result<(), SurfaceError> {
+            let _ = path;
+            Err(SurfaceError::UnknownAction(action.0))
         }
         /// Every text parameter's current value. The default: none (an
         /// engine written before text params).
