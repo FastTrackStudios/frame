@@ -382,6 +382,27 @@ whole latest frame. `spectrum.collision` shades where two spectra fight:
 Its series: `overlap` (the quieter spectrum, only where both reach `threshold`
 and are within `margin` dB), `upper` (the louder one there), `amount` (0–1).
 
+`spectrum.decay` shows a spectrum's tail dying away, each frequency at its own
+rate (a reverb's decay over its spectrum). Draw one `Curve` per line, all with
+the same inputs and each with its own `series`, stroke and opacity, under the
+live `Plot`:
+
+```jsx
+<Frame name="Tail 1" w=800 h=300 control={{"kind":{"Curve":{"provider":"spectrum.decay","inputs":[{"name":"spectrum","source":{"Feed":{"id":"verb/spectrum"}}},{"name":"decay","source":{"Feed":{"id":"verb/decay"}}},{"name":"lines","source":{"Const":{"value":4}}},{"name":"every","source":{"Const":{"value":0.25}}},{"name":"floor","source":{"Const":{"value":-90}}}],"series":"tail1","style":"Line","x":{"Log":{"f_min":20,"f_max":20000}},"y":{"min":-90,"max":0,"curve":"Linear"}}},"slots":[{"role":"Trace","node":"…"}]}}>…</Frame>
+```
+
+- `decay`: seconds to fall 60 dB, as a feed declared like a spectrum (log-spaced
+  bins, seconds for values), or one number (a param or a constant; 1 without it).
+- `d{n}_freq`, `d{n}_time`: the same as points from params, `d1_…` up, joined
+  over log frequency (a reverb's low and high decay).
+- Series: `held` (the highest the tail still is; the live level while it
+  sounds) and `tail1`…`tail{lines}` (where it will be `every`, 2 × `every`, …
+  seconds later). When the sound stops they fall together, keeping their
+  distance, down to `floor` (−120 without it; at or under the plot's bottom).
+- A tail that still falls keeps the surface drawing (`Runtime::transitioning`);
+  at rest its curves are not evaluated again. An engine's own provider gets the falling levels
+  too when registered with `CurveRegistry::register_ringing`.
+
 ### One part going into another's place (`Transition`)
 
 A wrapper whose subtree moves and scales into the box of `into` while `when`

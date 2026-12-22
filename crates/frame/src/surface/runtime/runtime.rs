@@ -18,7 +18,7 @@ use crate::surface::proto::{
 };
 
 use crate::surface::runtime::coalesce::Coalescer;
-use crate::surface::runtime::curves::{CurveInputs, CurveRegistry, Series};
+use crate::surface::runtime::curves::{CurveInputs, CurveRegistry, FeedValues, Series};
 use crate::surface::runtime::gesture::{Bounds, Gesture, Input, Key, Output};
 use crate::surface::runtime::meter::{Ballistics, MeterScale, Sense};
 use crate::surface::runtime::plot::{self, Trace};
@@ -64,6 +64,7 @@ mod transition;
 mod zoom;
 // Shader nodes' live inputs.
 mod shader_inputs;
+mod tails;
 
 /// A design plus the controls attached to its nodes.
 #[derive(Debug, Clone, PartialEq)]
@@ -191,6 +192,9 @@ pub struct Runtime {
     /// Popovers with a presence.
     presences: Vec<NodeId>,
     transitions: Vec<NodeId>,
+    /// What spectra have left behind, for the curves that show it.
+    /// Found when the first frame comes.
+    tails: Option<Vec<tails::Tail>>,
     /// The host says when keys come up.
     key_ups: bool,
 }
@@ -274,6 +278,7 @@ impl Runtime {
             now: std::sync::atomic::AtomicU64::new(0.0f64.to_bits()),
             presences,
             transitions,
+            tails: None,
             key_ups: false,
         }
     }
@@ -299,6 +304,7 @@ impl Runtime {
             || self.transitions_moving()
             || self.drawing_moves()
             || self.peaks_moving()
+            || self.tails_falling()
     }
 
     /// What the interface shows beyond its values: a host that draws only on
@@ -332,6 +338,7 @@ impl Runtime {
     #[must_use]
     pub fn with_curves(mut self, curves: CurveRegistry) -> Self {
         self.curves = curves;
+        self.tails = None;
         self.cache().results.clear();
         self
     }
@@ -340,6 +347,7 @@ impl Runtime {
     /// builtin of the same name).
     pub fn curves_mut(&mut self) -> &mut CurveRegistry {
         self.cache().results.clear();
+        self.tails = None;
         &mut self.curves
     }
 
@@ -528,6 +536,7 @@ impl Runtime {
             frame: self.stream_frames,
         };
         self.streams.insert(frame.id.clone(), fed);
+        self.feed_tails(&frame.id, t);
     }
 
     // ── plots, curves, handles ────────────────────────────────────────────
@@ -707,6 +716,44 @@ impl Runtime {
         })
     }
 
+    /// An input's one reading (a whole feed has none).
+    fn reading(&self, source: &InputSource) -> Option<f64> {
+        match source {
+            InputSource::Param { addr } => self.real(addr),
+            InputSource::Stream { id, channel } => self.stream_value(id, *channel),
+            InputSource::Const { value } => Some(*value),
+            InputSource::Feed { .. } => None,
+        }
+    }
+
+    /// `inputs` as a provider reads them now.
+    fn curve_args(&self, inputs: &[crate::surface::proto::CurveInput], x: &Axis) -> CurveInputs {
+        let mut args = CurveInputs::new(x.clone());
+        for input in inputs.iter().filter(|i| i.name != "marker") {
+            if let Some(v) = self.reading(&input.source) {
+                args.values.insert(input.name.clone(), v);
+            } else if let InputSource::Feed { id } = &input.source
+                && let Some(values) = self.feed_values(id)
+            {
+                args.feeds.insert(input.name.clone(), values);
+            }
+        }
+        args
+    }
+
+    /// Feed `id`'s latest frame and the band it covers.
+    fn feed_values(&self, id: &EntryId) -> Option<FeedValues> {
+        let fed = self.streams.get(id)?;
+        let band = match self.catalog.stream(id).map(|s| &s.kind) {
+            Some(StreamKind::Spectrum { f_min, f_max, .. }) => Some((*f_min, *f_max)),
+            _ => None,
+        };
+        Some(FeedValues {
+            values: fed.values.clone(),
+            band,
+        })
+    }
+
     /// A curve's evaluated series (all of them), memoised on its inputs.
     fn curve_series(
         &self,
@@ -716,13 +763,8 @@ impl Runtime {
         samples: Option<u32>,
     ) -> Option<Arc<Vec<Series>>> {
         let own = || inputs.iter().filter(|i| i.name != "marker");
-        let read = |source: &InputSource| match source {
-            InputSource::Param { addr } => self.real(addr),
-            InputSource::Stream { id, channel } => self.stream_value(id, *channel),
-            InputSource::Const { value } => Some(*value),
-            InputSource::Feed { .. } => None,
-        };
         let animated = self.curves.is_animated(provider);
+        let ringing = self.curves.is_ringing(provider);
         // `which`: this curve, whatever its values; `key`: with them.
         let mut which = std::collections::hash_map::DefaultHasher::new();
         provider.hash(&mut which);
@@ -732,7 +774,7 @@ impl Runtime {
         let mut live = animated;
         for input in own() {
             input.name.hash(&mut key);
-            read(&input.source).map(f64::to_bits).hash(&mut key);
+            self.reading(&input.source).map(f64::to_bits).hash(&mut key);
             if let InputSource::Feed { id } = &input.source {
                 self.streams.get(id).map(|f| f.frame).hash(&mut key);
             }
@@ -741,17 +783,12 @@ impl Runtime {
         if animated {
             self.clock_s.to_bits().hash(&mut key);
         }
+        if ringing {
+            self.ringing_until_rest(inputs).to_bits().hash(&mut key);
+        }
         let key = key.finish();
         let which = live.then(|| {
-            for input in own() {
-                input.name.hash(&mut which);
-                match &input.source {
-                    InputSource::Param { addr } => addr.hash(&mut which),
-                    InputSource::Stream { id, channel } => (id, channel).hash(&mut which),
-                    InputSource::Const { value } => value.to_bits().hash(&mut which),
-                    InputSource::Feed { id } => id.hash(&mut which),
-                }
-            }
+            hash_sources(inputs, &mut which);
             which.finish()
         });
         {
@@ -764,29 +801,13 @@ impl Runtime {
                 return Some(hit.clone());
             }
         }
-        let mut args = CurveInputs::new(x.clone());
+        let mut args = self.curve_args(inputs, x);
         if let Some(n) = samples {
             args.samples = n.clamp(2, 8192) as usize;
             args.exact = true;
         }
-        for input in own() {
-            if let Some(v) = read(&input.source) {
-                args.values.insert(input.name.clone(), v);
-            } else if let InputSource::Feed { id } = &input.source
-                && let Some(fed) = self.streams.get(id)
-            {
-                let band = match self.catalog.stream(id).map(|s| &s.kind) {
-                    Some(StreamKind::Spectrum { f_min, f_max, .. }) => Some((*f_min, *f_max)),
-                    _ => None,
-                };
-                args.feeds.insert(
-                    input.name.clone(),
-                    crate::surface::runtime::curves::FeedValues {
-                        values: fed.values.clone(),
-                        band,
-                    },
-                );
-            }
+        if ringing {
+            args.ringing = self.ringing(inputs);
         }
         if animated {
             args.values.insert("time".into(), self.clock_s);
@@ -1843,4 +1864,17 @@ fn box_to_screen(scene: &Scene, id: NodeId, boxes: &HashMap<NodeId, Bounds>) -> 
         world = Some(world.map_or(g, |w| compose(&w, &g)));
     }
     world
+}
+
+/// Hash what `inputs` read, whatever it is worth now.
+fn hash_sources(inputs: &[crate::surface::proto::CurveInput], h: &mut impl Hasher) {
+    for input in inputs.iter().filter(|i| i.name != "marker") {
+        input.name.hash(h);
+        match &input.source {
+            InputSource::Param { addr } => addr.hash(h),
+            InputSource::Stream { id, channel } => (id, channel).hash(h),
+            InputSource::Const { value } => value.to_bits().hash(h),
+            InputSource::Feed { id } => id.hash(h),
+        }
+    }
 }

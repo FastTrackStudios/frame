@@ -447,6 +447,7 @@ pub const BUILTIN_CURVES: &[(&str, &[&str])] = &[
     ("adsr.envelope", &["attack", "decay", "sustain", "release"]),
     ("filter.response", &["freq"]),
     ("spectrum.collision", &["a", "b"]),
+    ("spectrum.decay", &["spectrum"]),
 ];
 
 impl ControlKind {

@@ -18,9 +18,14 @@
 //! | `adsr.envelope` | `attack`, `decay`, `sustain` (0..1), `release`, `hold`, `curve`; playheads `v{i}_stage`, `v{i}_pos` | `envelope`, `playheads` |
 //! | `filter.response` | `freq`, `q`, `kind`, `gain`, `slope`, `sample_rate` | `response` |
 //! | `spectrum.collision` | the feeds `a` and `b` (spectra); `threshold` (dB both must reach, default −60), `margin` (dB apart they may be, default 12) | `overlap` (the quieter of the two where they collide, a gap elsewhere), `upper` (the louder), `amount` (0..1, how evenly matched) |
+//! | `spectrum.decay` | the feed `spectrum`; how long each frequency takes to fall 60 dB, in seconds: `decay`, a number or a feed over the same kind of band, or points `d{n}_freq`, `d{n}_time` (log-spaced between them); `lines` (default 4, at most 16), `every` (seconds between them, default 0.25), `floor` (dB, default -120) | `held` (the highest the tail still is), then `tail1`, `tail2`, … (where it will be `every`, twice `every`, … later) |
 //!
 //! An input bound to a whole feed ([`InputSource::Feed`](crate::surface::proto::InputSource::Feed))
 //! arrives in [`CurveInputs::feeds`], not among the values.
+//!
+//! A provider sees only the latest frame. One that shows what is still dying
+//! away ([`CurveRegistry::register_ringing`]) also gets [`CurveInputs::ringing`],
+//! which the runtime keeps for it.
 
 use std::collections::{BTreeMap, HashMap};
 use std::f64::consts::PI;
@@ -53,6 +58,15 @@ pub struct FeedValues {
     pub band: Option<(f64, f64)>,
 }
 
+/// What a spectrum has left behind: every bin's level as it dies away.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Ringing {
+    /// The levels when the last frame came.
+    pub levels: FeedValues,
+    /// Seconds since then.
+    pub age: f64,
+}
+
 impl FeedValues {
     /// A spectrum's level around `f` Hz: the loudest bin between `lo` and
     /// `hi`, or between two bins when none is there. `None` off its band.
@@ -83,6 +97,9 @@ pub struct CurveInputs {
     pub values: BTreeMap<String, f64>,
     /// Whole feeds, by input name (absent until one has arrived).
     pub feeds: BTreeMap<String, FeedValues>,
+    /// What the feed `spectrum` left behind, for a provider that asked for it
+    /// ([`CurveRegistry::register_ringing`]).
+    pub ringing: Option<Ringing>,
     pub x: Axis,
     /// How many points across the axis a smooth provider should return.
     pub samples: usize,
@@ -97,6 +114,7 @@ impl CurveInputs {
         Self {
             values: BTreeMap::new(),
             feeds: BTreeMap::new(),
+            ringing: None,
             x,
             samples: 256,
             exact: false,
@@ -148,6 +166,8 @@ pub struct CurveRegistry {
     /// Providers that also read the clock (`time`, seconds): re-evaluated
     /// every frame (a visualizer's playhead, an LFO).
     animated: std::collections::HashSet<String>,
+    /// Providers that show what a spectrum leaves behind.
+    ringing: std::collections::HashSet<String>,
 }
 
 impl std::fmt::Debug for CurveRegistry {
@@ -173,6 +193,7 @@ impl CurveRegistry {
         Self {
             providers: HashMap::new(),
             animated: std::collections::HashSet::new(),
+            ringing: std::collections::HashSet::new(),
         }
     }
 
@@ -186,6 +207,7 @@ impl CurveRegistry {
         r.register("adsr.envelope", adsr_envelope);
         r.register("filter.response", filter_response);
         r.register("spectrum.collision", spectrum_collision);
+        r.register_ringing("spectrum.decay", spectrum_decay);
         crate::surface::runtime::viz_curves::register(&mut r);
         r
     }
@@ -210,6 +232,26 @@ impl CurveRegistry {
         let name = name.into();
         self.animated.insert(name.clone());
         self.register(name, f);
+    }
+
+    /// Register (or override) `name` as a provider that shows a spectrum dying
+    /// away: the runtime keeps the levels of its feed `spectrum`, falling as
+    /// [`decay_seconds`] says, and passes them as [`CurveInputs::ringing`].
+    /// It is evaluated every frame while any of them still falls.
+    pub fn register_ringing(
+        &mut self,
+        name: impl Into<String>,
+        f: impl Fn(&CurveInputs) -> Vec<Series> + Send + Sync + 'static,
+    ) {
+        let name = name.into();
+        self.ringing.insert(name.clone());
+        self.register(name, f);
+    }
+
+    /// Whether `name` is shown what a spectrum leaves behind.
+    #[must_use]
+    pub fn is_ringing(&self, name: &str) -> bool {
+        self.ringing.contains(name)
     }
 
     /// Whether `name` reads the clock.
@@ -661,6 +703,109 @@ pub fn spectrum_collision(inputs: &CurveInputs) -> Vec<Series> {
         Series::new("amount", amount),
     ]
 }
+
+/// How long a tail at `f` Hz takes to fall 60 dB, seconds: the input `decay`
+/// (a feed over a band, or a number), else the points `d{n}_freq`,
+/// `d{n}_time`, else 1.
+pub struct DecayTimes<'a> {
+    feed: Option<&'a FeedValues>,
+    /// (ln Hz, ln seconds), rising.
+    points: Vec<(f64, f64)>,
+    flat: f64,
+}
+
+/// See [`DecayTimes`].
+#[must_use]
+pub fn decay_seconds(inputs: &CurveInputs) -> DecayTimes<'_> {
+    let mut points: Vec<(f64, f64)> = (1..)
+        .map_while(|n| {
+            let f = inputs.get(&format!("d{n}_freq"))?;
+            let t = inputs.get(&format!("d{n}_time"))?;
+            Some((f.max(1e-3).ln(), t.max(1e-4).ln()))
+        })
+        .collect();
+    points.sort_by(|a, b| a.0.total_cmp(&b.0));
+    DecayTimes {
+        feed: inputs.feeds.get("decay"),
+        points,
+        flat: inputs.or("decay", 1.0),
+    }
+}
+
+impl DecayTimes<'_> {
+    #[must_use]
+    pub fn at(&self, f: f64) -> f64 {
+        if let Some(feed) = self.feed {
+            // Past its ends the band's end holds.
+            let f = feed.band.map_or(f, |(lo, hi)| f.clamp(lo, hi));
+            return feed.level(f, f, f).filter(|t| !t.is_nan()).unwrap_or(0.0);
+        }
+        let (Some(first), Some(last)) = (self.points.first(), self.points.last()) else {
+            return self.flat;
+        };
+        let x = f.max(1e-3).ln();
+        if x <= first.0 {
+            return first.1.exp();
+        }
+        self.points
+            .windows(2)
+            .find(|w| x < w[1].0)
+            .map_or(last.1, |w| {
+                w[0].1 + (w[1].1 - w[0].1) * (x - w[0].0) / (w[1].0 - w[0].0)
+            })
+            .exp()
+    }
+}
+
+/// `level` after falling for `s` seconds, 60 dB every `decay` (none: at once).
+#[must_use]
+pub fn fallen(level: f64, s: f64, decay: f64) -> f64 {
+    if s <= 0.0 {
+        level
+    } else if decay > 0.0 {
+        level - 60.0 * s / decay
+    } else {
+        f64::NEG_INFINITY
+    }
+}
+
+/// `spectrum.decay`: a spectrum's tail dying away, each frequency at its own
+/// rate. `held` is the loudest of the live level and what is left of every
+/// earlier one; `tail{k}` is where that will be `k` × `every` seconds later.
+#[must_use]
+pub fn spectrum_decay(inputs: &CurveInputs) -> Vec<Series> {
+    let lines = inputs.or("lines", 4.0).round().clamp(0.0, 16.0) as usize;
+    let every = inputs.or("every", 0.25).max(0.0);
+    let floor = inputs.or("floor", TAIL_FLOOR);
+    let names = std::iter::once("held".to_owned()).chain((1..=lines).map(|k| format!("tail{k}")));
+    let Some(live) = inputs.feeds.get("spectrum") else {
+        return names.map(|n| Series::new(n, Vec::new())).collect();
+    };
+    let decay = decay_seconds(inputs);
+    let xs = inputs.xs();
+    let mut out: Vec<Series> = names
+        .map(|n| Series::new(n, Vec::with_capacity(xs.len())))
+        .collect();
+    for (i, &f) in xs.iter().enumerate() {
+        let lo = if i > 0 { (xs[i - 1] * f).sqrt() } else { f };
+        let hi = xs.get(i + 1).map_or(f, |n| (n * f).sqrt());
+        let t = decay.at(f);
+        let left = inputs
+            .ringing
+            .as_ref()
+            .and_then(|r| Some(fallen(r.levels.level(lo, f, hi)?, r.age, t)));
+        let now = live.level(lo, f, hi);
+        let held = now.map(|v| left.map_or(v, |l| v.max(l)));
+        for (k, s) in out.iter_mut().enumerate() {
+            let y = held.map_or(f64::NAN, |h| fallen(h, k as f64 * every, t).max(floor));
+            s.points.push((f, y));
+        }
+    }
+    out
+}
+
+/// Where a tail has ended, dB, unless the input `floor` says otherwise.
+pub(crate) const TAIL_FLOOR: f64 = -120.0;
 
 /// A compressor's static curve: output dB for input `x` dB with a soft
 /// knee `knee` dB wide (Giannoulis, Massberg & Reiss), plus `makeup`.

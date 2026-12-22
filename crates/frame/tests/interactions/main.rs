@@ -10,5 +10,6 @@ mod peaks;
 mod places;
 mod popover;
 mod stretch;
+mod tails;
 mod transition;
 mod zoom;

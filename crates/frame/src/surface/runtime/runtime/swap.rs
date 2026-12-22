@@ -64,6 +64,11 @@ impl Runtime {
         next.fits = self.fits.clone();
         next.now = std::sync::atomic::AtomicU64::new(self.now().to_bits());
         next.curves = std::mem::take(&mut self.curves);
+        // Tails go on falling where the same curve is still drawn.
+        if self.tails.is_some() {
+            next.tails = self.tails.take();
+            next.find_tails();
+        }
         // Selection, focus, an edit in progress: kept for what's still there
         // (instances keep their ids across rebuilds).
         let mut ui = take(&mut self.ui);
