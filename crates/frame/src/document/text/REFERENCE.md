@@ -310,6 +310,21 @@ up to another curve over the same axes. `between` may name a `provider`,
 `b{n}_live_gain` (a stream: the dB the band's gain is moved by) and read the
 series `b{n}_live` (that band) or `live` (the sum).
 
+### A range that eases and grows (`zoom`)
+
+`zoom` spans a control's vertical axis ± the span its choice param picks.
+`ease_ms` (with `easing`) moves it from one span to the next. `grow` widens it
+while a handle is dragged past the top or bottom: the param goes to the next
+wider span and the handle stays under the pointer. Give every control of the
+plot (handles, curves, canvas) the same zoom.
+
+```jsx
+"zoom":{"param":"eq/range","spans":[3,6,12,30],"ease_ms":250,"easing":"cosine","grow":{"margin":0.05}}
+```
+
+- `margin`: how far past the edge the pointer goes first, as a fraction of the
+  height; each further step takes as much again.
+
 ## Motion (animation)
 
 `motion={[…]}` (or one `motion={{…}}`) animates a node. Each motion writes

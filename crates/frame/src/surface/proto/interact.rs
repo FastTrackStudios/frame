@@ -28,6 +28,7 @@ use facet::Facet;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
+use crate::surface::proto::behavior::{Easing, Grow};
 use crate::surface::proto::param::{EntryId, ParamAddr};
 
 /// The index placeholder in templated addresses, names and text.
@@ -263,6 +264,17 @@ impl Condition {
 pub struct Zoom {
     pub param: ParamAddr,
     pub spans: Vec<f64>,
+    /// Takes this long (ms) from one span to the next (0: at once).
+    #[serde(default)]
+    #[facet(default)]
+    pub ease_ms: f64,
+    #[serde(default)]
+    #[facet(default)]
+    pub easing: Easing,
+    /// Widens while a handle is dragged past its edge.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[facet(default)]
+    pub grow: Option<Grow>,
 }
 
 impl Zoom {
@@ -271,6 +283,9 @@ impl Zoom {
         Self {
             param: ParamAddr::new(param),
             spans,
+            ease_ms: 0.0,
+            easing: Easing::Linear,
+            grow: None,
         }
     }
 

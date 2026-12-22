@@ -4,6 +4,8 @@
 //!
 //! - [`Presence`]: how a [`Popover`](crate::surface::proto::ControlKind::Popover)
 //!   fades, waits, and holds still while it is being used.
+//! - [`Grow`]: a vertical range that widens while a handle is dragged past
+//!   its edge.
 //! - [`CurveRef`]: the other edge of a [`Curve`](crate::surface::proto::ControlKind::Curve)'s
 //!   filled region.
 //!
@@ -68,6 +70,32 @@ impl Presence {
     }
 }
 
+/// A range that widens while a handle is dragged past its top or bottom
+/// (on a [`Zoom`](crate::surface::proto::Zoom)): the zoom's param goes to
+/// the next wider span, and the handle stays under the pointer, its value
+/// following the range as it eases. Each further step takes a further
+/// `margin` of travel outwards.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize, Facet)]
+pub struct Grow {
+    /// How far past the edge the pointer goes first, as a fraction of the
+    /// area's height.
+    #[serde(default = "grow_margin")]
+    #[facet(default = grow_margin())]
+    pub margin: f64,
+}
+
+fn grow_margin() -> f64 {
+    0.05
+}
+
+impl Default for Grow {
+    fn default() -> Self {
+        Self {
+            margin: grow_margin(),
+        }
+    }
+}
+
 /// Another curve over the same axes: with one on a
 /// [`Curve`](ControlKind::Curve) ([`Control::between`]) its `Area` slots fill
 /// the region between the two (a band's dynamic range) instead of down to
@@ -114,6 +142,22 @@ impl Control {
         let mut wrong = |detail: String| issues.push(BindingIssue::Mismatch { detail });
         if self.between.is_some() && !matches!(self.kind, ControlKind::Curve { .. }) {
             wrong("only a curve fills between two curves".into());
+        }
+        if let Some(z) = &self.zoom {
+            if !(z.ease_ms.is_finite() && z.ease_ms >= 0.0) {
+                wrong(format!(
+                    "zoom `ease_ms` is {}; it is a time in ms",
+                    z.ease_ms
+                ));
+            }
+            if let Some(g) = &z.grow {
+                if !(g.margin.is_finite() && g.margin >= 0.0) {
+                    wrong(format!("zoom `grow.margin` is {}", g.margin));
+                }
+                if z.spans.len() < 2 {
+                    wrong("a zoom that grows needs a wider span to grow to".into());
+                }
+            }
         }
         if let Some(p) = &self.presence {
             if !matches!(self.kind, ControlKind::Popover { .. }) {

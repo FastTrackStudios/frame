@@ -106,6 +106,8 @@ pub(crate) struct Ui {
     pub pointer_in_popover: Option<NodeId>,
     /// The latest input time (ms).
     pub clock: f64,
+    /// A drag on a range that grows.
+    pub reach: Option<super::zoom::Reach>,
     /// Popovers with a [`Presence`](crate::surface::proto::Presence): what
     /// each last did.
     pub shown: HashMap<NodeId, super::presence::Shown>,
@@ -1271,6 +1273,12 @@ impl Runtime {
         {
             let (lx, ly) = self.local(id, x, y);
             let area = self.handle_area(id);
+            // Off the top or bottom of a range that widens is not out.
+            let ly = if self.within_reach(c, area, ly) {
+                ly.clamp(area.y, area.y + area.height)
+            } else {
+                ly
+            };
             self.ui.outside = (!inside(&area, lx, ly)).then_some(id);
         }
         self.feed(id, input, t)
@@ -1446,14 +1454,19 @@ impl Runtime {
             }
             other => other,
         };
+        let follow = self.follow_zoom(control);
         if matches!(input, Input::Down { .. }) {
             self.ui.wheel_drag = Some(uv.1);
         }
-        let outputs = self
+        let mut outputs = self
             .gestures
             .entry(id)
             .or_insert_with(|| Gesture::new(control.kind.clone()))
             .point(input, uv, area);
+        let held = self.reach(control, input, uv.1, (area, mode), t, &mut calls);
+        if let (true, Some(o)) = (matches!(input, Input::Tick { .. }), &follow) {
+            outputs.push(*o);
+        }
         let start = self
             .ui
             .group
@@ -1470,6 +1483,8 @@ impl Runtime {
                 continue;
             };
             let from = start.unwrap_or(uv);
+            // Held by the pointer where the range is now.
+            let nv = held.map_or(nv, |v| v.clamp(0.0, 1.0));
             let (nu, nv) = match mode {
                 DragMode::Free => (nu, nv),
                 DragMode::XOnly => (nu, uv.1),
@@ -1513,7 +1528,7 @@ impl Runtime {
             if let Some((grabbed, starts)) = self.ui.group.clone()
                 && grabbed == id
             {
-                let (du, dv) = (nu - from.0, nv - from.1);
+                let du = nu - from.0;
                 for (other, (su, sv)) in starts {
                     if other == id {
                         continue;
@@ -1521,13 +1536,16 @@ impl Runtime {
                     if let Some(oc) = self.surface.controls.get(&other).cloned() {
                         let out = Output::SetXy {
                             x: (su + du).clamp(0.0, 1.0),
-                            y: (sv + dv).clamp(0.0, 1.0),
+                            y: self.group_height(&oc, sv, from.1, nv).clamp(0.0, 1.0),
                             phase,
                         };
                         self.handle_output(&oc, out, t, &mut calls);
                     }
                 }
             }
+        }
+        if matches!(input, Input::Up { .. } | Input::Cancel { .. }) {
+            self.ui.reach = None;
         }
         calls
     }

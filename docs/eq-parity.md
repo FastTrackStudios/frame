@@ -49,6 +49,7 @@ user would.
 | Conditions, zoom, tint, on/off | `Condition`, `Control::{show_if, zoom, tint}`, slots `On` / `Off` / `Tint`, `ButtonMode::Cycle` | `show_if` hides the node and stops hits on it. `Zoom` sets the y range from a choice param. `Tint` is a colour ramp at a handle's x, a curve's `tint` input or a control's position. |
 | Popovers over time | `Control::presence` (`Presence { hold_ms, ease_ms, enter_delay_ms, fade_in_ms, leave_delay_ms, fade_out_ms, easing }`) | A popover stays put while one of its own controls is dragged and for a while after it was touched, then eases to its anchor. It fades in and out, waits before it comes or goes, and can be caught on its way out. `Runtime::{transitioning, popover_opacity, pointer_left, ui_mark}` tell a host when to draw. |
 | Curves | `eq.response` | Adds 10 shapes (Tilt Shelf, Flat Tilt, All Pass), `b{n}_used`, `b{n}_slope_index` (the wire's 0‥10 slope), `stems` → `b{n}_stem`, and `b{n}_dyn_range` → `b{n}_dyn` |
+| Ranges over time | `Zoom::{ease_ms, easing, grow}` (`Grow { margin }`) | A range eases between spans. A handle dragged past the edge picks the next wider one and keeps its place under the pointer. |
 | Filling between two curves | `Control::between` (`CurveRef { provider, inputs, series }`) | A curve's `Area` slots fill up to another curve over the same axes instead of down to the baseline. |
 | Lint and library | `design-lint`, `library_proto::Signature` | Templated controls are validated as item 1, and new kinds get their slot rules. Floating controls are skipped for overlap. The signature covers every item of a repeat, plus rule, command and zoom params. |
 | Headless scripts | `frame --script select-handle \| add-on-canvas \| rename-handle \| marquee \| context-handle` | Scripted input goes through the window mapping. The report JSON includes the selection, the open menus and the editing text. |
@@ -73,7 +74,7 @@ user would.
 - ✅ Range selector: a cycle button, where a double-click resets it [frame-general: `ButtonMode::Cycle`, `Interact::double_click`].
 - 🟡 The Dioxus selector is a `<select>` dropdown; frame's range control is a cycle button. A dropdown could be built from a `Menu`.
 - ✅ The dB numerals follow the range [readouts with `ValueFormat::labels`].
-- ❌ Auto-range (expanding the range while dragging near the edge). The gesture's unit-space accumulator would jump when the zoom changes mid-drag; this needs a zoom-aware gesture rebase.
+- ✅ Auto-range: with `grow`, dragging a band past the edge widens the range, eased, and the band stays under the pointer [frame-general `Zoom::{ease_ms, grow}`]. The GPU glow behind the traces follows the range at once, not eased.
 
 ## 3. Adding bands
 

@@ -53,6 +53,8 @@ pub mod text;
 mod draw;
 // Popovers over time: fades, delays, holding still while used.
 mod presence;
+// Vertical ranges over time, and grown by a drag.
+mod zoom;
 // Shader nodes' live inputs.
 mod shader_inputs;
 
@@ -149,6 +151,9 @@ pub struct Runtime {
     /// The latest time told (ms, as bits): what queries between frames
     /// (hits, placements) are answered for.
     now: std::sync::atomic::AtomicU64,
+    /// Ranges that ease ([`crate::surface::proto::Zoom::ease_ms`]), and where each is.
+    eased: Vec<crate::surface::proto::Zoom>,
+    spans: HashMap<ParamAddr, zoom::Span>,
     /// Popovers with a presence.
     presences: Vec<NodeId>,
 }
@@ -184,7 +189,10 @@ impl Runtime {
             .filter(|(_, c)| c.presence.is_some())
             .map(|(id, _)| *id)
             .collect();
+        let eased = Self::eased_zooms(surface.controls.iter());
         Self {
+            eased,
+            spans: HashMap::new(),
             surface,
             catalog,
             values,
@@ -217,15 +225,16 @@ impl Runtime {
     /// after anything that may change it.
     fn advance_ui(&mut self, t: f64) {
         self.set_now(t);
+        self.step_zooms();
         self.step_presence();
     }
 
-    /// Whether the interface itself is moving (a popover fading or easing),
+    /// Whether the interface itself is moving (a popover fading, a range easing),
     /// apart from anything the sound drives: a host that holds its motion
     /// still while nothing plays draws these all the same.
     #[must_use]
     pub fn transitioning(&self) -> bool {
-        self.presence_moving()
+        self.presence_moving() || self.zooms_moving()
     }
 
     /// What the interface shows beyond its values: a host that draws only on
@@ -783,12 +792,6 @@ impl Runtime {
         ))
     }
 
-    /// The span a control's zoom picks now.
-    fn zoom_span(&self, control: &Control) -> Option<f64> {
-        let z = control.zoom.as_ref()?;
-        z.span(self.real(&z.param)?)
-    }
-
     /// A vertical axis under the control's zoom (a linear axis spans
     /// ±the zoom's span).
     pub(crate) fn zoomed_axis(&self, control: &Control, axis: &Axis) -> Axis {
@@ -1133,19 +1136,22 @@ impl Runtime {
     /// Advance time: flush coalesced edits, fire footswitch holds.
     pub fn poll(&mut self, t: f64) -> Vec<EngineCall> {
         self.advance_ui(t);
-        let mut calls: Vec<EngineCall> = self
-            .coalescer
-            .poll(t)
-            .into_iter()
-            .map(|e| EngineCall::SetParam {
-                addr: e.addr,
-                value: e.value,
-                phase: e.phase,
-            })
-            .collect();
-        if let Some(id) = self.captured {
-            calls.extend(self.feed(id, Input::Tick { t }, t));
-        }
+        // First what the held control does with the time, so what is flushed
+        // is its latest.
+        let mut calls = match self.captured {
+            Some(id) => self.feed(id, Input::Tick { t }, t),
+            None => Vec::new(),
+        };
+        calls.extend(
+            self.coalescer
+                .poll(t)
+                .into_iter()
+                .map(|e| EngineCall::SetParam {
+                    addr: e.addr,
+                    value: e.value,
+                    phase: e.phase,
+                }),
+        );
         calls
     }
 
