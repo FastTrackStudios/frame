@@ -42,6 +42,7 @@ const CURVE_CACHE_MAX: usize = 512;
 // Live reload: swap the design, keep the running state.
 mod swap;
 // Motion: `Node::motion` animations, run on the render copy.
+mod keys;
 mod motion;
 // Dynamic collections: repeat templates and context subtrees.
 pub mod repeat;
@@ -190,6 +191,8 @@ pub struct Runtime {
     /// Popovers with a presence.
     presences: Vec<NodeId>,
     transitions: Vec<NodeId>,
+    /// The host says when keys come up.
+    key_ups: bool,
 }
 
 /// See [`Runtime::ui_mark`].
@@ -214,7 +217,7 @@ impl Runtime {
         let gestures = surface
             .controls
             .iter()
-            .map(|(id, c)| (*id, Gesture::new(c.kind.clone())))
+            .map(|(id, c)| (*id, Gesture::of(c)))
             .collect();
         let motion = motion::animator(&surface.scene);
         let presences = surface
@@ -271,6 +274,7 @@ impl Runtime {
             now: std::sync::atomic::AtomicU64::new(0.0f64.to_bits()),
             presences,
             transitions,
+            key_ups: false,
         }
     }
 
@@ -1218,6 +1222,7 @@ impl Runtime {
             let uv = (u.unwrap_or(0.5), v.unwrap_or(0.5));
             return self.feed_handle(id, &control, input, uv, area, t);
         }
+        let input = ui::finely(&control, input);
         // A stepped param moves a whole detent per wheel notch or arrow key:
         // the gesture's small nudges would snap straight back.
         if let Some(calls) = self.step_by_detent(id, &control, &input, t) {
@@ -1226,7 +1231,7 @@ impl Runtime {
         let outputs = self
             .gestures
             .entry(id)
-            .or_insert_with(|| Gesture::new(control.kind.clone()))
+            .or_insert_with(|| Gesture::of(&control))
             .handle(input, position, bounds);
         let mut calls = Vec::new();
         for o in outputs {
@@ -1244,6 +1249,7 @@ impl Runtime {
             Some(id) => self.feed(id, Input::Tick { t }, t),
             None => Vec::new(),
         };
+        calls.extend(self.tick_held(t));
         calls.extend(
             self.coalescer
                 .poll(t)

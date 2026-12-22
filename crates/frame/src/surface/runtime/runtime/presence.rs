@@ -165,7 +165,10 @@ impl Runtime {
             return;
         }
         let now = self.now();
-        let using = self.captured.and_then(|c| self.floating_root(c));
+        let using = self
+            .captured
+            .and_then(|c| self.floating_root(c))
+            .or_else(|| self.menu_holder());
         for i in 0..self.presences.len() {
             let id = self.presences[i];
             let Some(p) = self.presence_of(id) else {

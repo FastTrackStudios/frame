@@ -3,7 +3,7 @@
 //! interaction contract (the `surface` spec) is unit-testable and identical
 //! on every host (desktop, plugin window, iPad, browser).
 
-use crate::surface::proto::{ButtonMode, ControlKind, EditPhase, Orientation};
+use crate::surface::proto::{ButtonMode, Control, ControlKind, EditPhase, Orientation, Sweep};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct Modifiers {
@@ -146,7 +146,14 @@ enum Drag {
 pub struct Gesture {
     kind: ControlKind,
     drag: Drag,
+    fine: f64,
+    sweep: Option<Sweep>,
+    /// When a knob's drag last moved, and how fast it goes (px per ms).
+    pace: (f64, f64),
 }
+
+/// How long a knob takes to notice a change of speed, ms.
+const PACE_MS: f64 = 40.0;
 
 impl Gesture {
     #[must_use]
@@ -154,7 +161,41 @@ impl Gesture {
         Self {
             kind,
             drag: Drag::Idle,
+            fine: FINE,
+            sweep: None,
+            pace: (0.0, 0.0),
         }
+    }
+
+    /// With the control's own feel ([`Interact::fine`](crate::surface::proto::Interact), `sweep`).
+    #[must_use]
+    pub fn of(control: &Control) -> Self {
+        let i = control.interact.as_ref();
+        Self {
+            fine: i.and_then(|i| i.fine).map_or(FINE, |f| f.scale),
+            sweep: i.and_then(|i| i.sweep),
+            ..Self::new(control.kind.clone())
+        }
+    }
+
+    fn scale(&self, mods: Modifiers) -> f64 {
+        if mods.fine { self.fine } else { 1.0 }
+    }
+
+    /// Px for a full sweep at the speed the hand has now, `dy` further on.
+    fn sweep_px(&mut self, dy: f64, t: f64) -> f64 {
+        let Some(s) = self.sweep else {
+            return KNOB_FULL_SWEEP_PX;
+        };
+        let (last, speed) = self.pace;
+        let dt = t - last;
+        if dt > 0.0 {
+            let part = (dt / PACE_MS).min(1.0);
+            self.pace = (t, speed + (dy.abs() / dt - speed) * part);
+        }
+        let k = ((self.pace.1 - s.slow) / (s.fast - s.slow).max(1e-9)).clamp(0.0, 1.0);
+        // By ratio: half-way between 2000 and 200 px is 632.
+        (s.slow_px * (s.fast_px / s.slow_px).powf(k)).max(1.0)
     }
 
     #[must_use]
@@ -194,7 +235,8 @@ impl Gesture {
     /// param; double-click (or Alt-press) resets; arrows step it.
     pub fn point(&mut self, input: Input, (u, v): (f64, f64), area: Bounds) -> Vec<Output> {
         let (w, h) = (area.width.max(1.0), area.height.max(1.0));
-        let key_step = |mods: Modifiers| if mods.fine { KEY_STEP * FINE } else { KEY_STEP };
+        let fine = self.fine;
+        let key_step = |mods: Modifiers| if mods.fine { KEY_STEP * fine } else { KEY_STEP };
         let at = |u: f64, v: f64, phase| Output::SetXy {
             x: u.clamp(0.0, 1.0),
             y: v.clamp(0.0, 1.0),
@@ -220,7 +262,7 @@ impl Gesture {
                     v,
                 },
             ) => {
-                let s = if mods.fine { FINE } else { 1.0 };
+                let s = self.scale(mods);
                 let (nu, nv) = (
                     (u + (x - last_x) / w * s).clamp(0.0, 1.0),
                     (v - (y - last_y) / h * s).clamp(0.0, 1.0),
@@ -239,7 +281,7 @@ impl Gesture {
             }
             (Input::Wheel { notches, mods }, _) => {
                 vec![Output::Nudge {
-                    delta: notches * HANDLE_WHEEL_STEP * if mods.fine { FINE } else { 1.0 },
+                    delta: notches * HANDLE_WHEEL_STEP * self.scale(mods),
                 }]
             }
             (Input::DoubleClick, _) => {
@@ -264,8 +306,8 @@ impl Gesture {
         }]
     }
 
-    fn keys(position: f64, key: Key, mods: Modifiers) -> Vec<Output> {
-        let step = if mods.fine { KEY_STEP * FINE } else { KEY_STEP };
+    fn keys(&self, position: f64, key: Key, mods: Modifiers) -> Vec<Output> {
+        let step = KEY_STEP * self.scale(mods);
         match key {
             Key::Up | Key::Right => Self::stepped(position, step),
             Key::Down | Key::Left => Self::stepped(position, -step),
@@ -294,7 +336,8 @@ impl Gesture {
     fn knob(&mut self, input: Input, position: f64) -> Vec<Output> {
         match (input, self.drag) {
             (Input::Down { mods, .. }, _) if mods.alt => vec![Output::Reset],
-            (Input::Down { x, y, .. }, _) => {
+            (Input::Down { x, y, t, .. }, _) => {
+                self.pace = (t, 0.0);
                 self.drag = Drag::Dragging {
                     last_x: x,
                     last_y: y,
@@ -306,7 +349,7 @@ impl Gesture {
                 }]
             }
             (
-                Input::Move { x, y, mods, .. },
+                Input::Move { x, y, t, mods },
                 Drag::Dragging {
                     last_y,
                     position: p,
@@ -315,8 +358,9 @@ impl Gesture {
             ) => {
                 // Up (smaller y) increases. Accumulate from the last event so
                 // toggling fine mid-drag doesn't jump.
-                let scale = if mods.fine { FINE } else { 1.0 };
-                let next = (p + (last_y - y) / KNOB_FULL_SWEEP_PX * scale).clamp(0.0, 1.0);
+                let scale = self.scale(mods);
+                let next =
+                    (p + (last_y - y) / self.sweep_px(last_y - y, t) * scale).clamp(0.0, 1.0);
                 self.drag = Drag::Dragging {
                     last_x: x,
                     last_y: y,
@@ -334,20 +378,14 @@ impl Gesture {
                     phase: EditPhase::End,
                 }]
             }
-            (Input::Wheel { notches, mods }, Drag::Idle) => Self::stepped(
-                position,
-                notches
-                    * if mods.fine {
-                        WHEEL_STEP * FINE
-                    } else {
-                        WHEEL_STEP
-                    },
-            ),
+            (Input::Wheel { notches, mods }, Drag::Idle) => {
+                Self::stepped(position, notches * WHEEL_STEP * self.scale(mods))
+            }
             (Input::DoubleClick, _) => {
                 self.drag = Drag::Idle;
                 vec![Output::Reset]
             }
-            (Input::Key { key, mods }, Drag::Idle) => Self::keys(position, key, mods),
+            (Input::Key { key, mods }, Drag::Idle) => self.keys(position, key, mods),
             _ => Vec::new(),
         }
     }
@@ -390,7 +428,7 @@ impl Gesture {
                     Orientation::Vertical => last_y - y,
                     Orientation::Horizontal => x - last_x,
                 };
-                let scale = if mods.fine { FINE } else { 1.0 };
+                let scale = self.scale(mods);
                 let next = (p + delta / track * scale).clamp(0.0, 1.0);
                 self.drag = Drag::Dragging {
                     last_x: x,
@@ -409,20 +447,14 @@ impl Gesture {
                     phase: EditPhase::End,
                 }]
             }
-            (Input::Wheel { notches, mods }, Drag::Idle) => Self::stepped(
-                position,
-                notches
-                    * if mods.fine {
-                        WHEEL_STEP * FINE
-                    } else {
-                        WHEEL_STEP
-                    },
-            ),
+            (Input::Wheel { notches, mods }, Drag::Idle) => {
+                Self::stepped(position, notches * WHEEL_STEP * self.scale(mods))
+            }
             (Input::DoubleClick, _) => {
                 self.drag = Drag::Idle;
                 vec![Output::Reset]
             }
-            (Input::Key { key, mods }, Drag::Idle) => Self::keys(position, key, mods),
+            (Input::Key { key, mods }, Drag::Idle) => self.keys(position, key, mods),
             _ => Vec::new(),
         }
     }
@@ -630,7 +662,7 @@ impl Gesture {
     fn selector(&mut self, input: Input, position: f64) -> Vec<Output> {
         match input {
             Input::Wheel { notches, .. } => Self::stepped(position, notches * PAGE_STEP),
-            Input::Key { key, mods } => Self::keys(position, key, mods),
+            Input::Key { key, mods } => self.keys(position, key, mods),
             _ => Vec::new(),
         }
     }

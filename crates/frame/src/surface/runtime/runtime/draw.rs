@@ -171,6 +171,12 @@ impl Runtime {
                 continue;
             }
             for item in items {
+                let row = NodeId(item.row);
+                if item.enabled.as_ref().is_some_and(|c| !self.holds(c))
+                    && let Some(n) = scene.node(row)
+                {
+                    ops.push(set(row, Prop::Opacity(n.opacity * super::ui::ROW_OFF)));
+                }
                 if let Some(check) = item.check {
                     let on = item.checked.as_ref().is_some_and(|c| self.holds(c));
                     if !on {

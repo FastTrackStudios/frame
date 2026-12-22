@@ -146,6 +146,62 @@ pub struct KeyRule {
     /// The character (case-insensitive).
     pub key: String,
     pub commands: Vec<Command>,
+    /// Run when the key comes up again (heard only while it is held: a
+    /// rule with these does nothing on a host that sends no key-ups).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[facet(default)]
+    pub release: Vec<Command>,
+}
+
+/// The fine drag of a control, instead of Shift for a tenth.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize, Facet)]
+pub struct Fine {
+    /// Held for a fine drag, wheel or arrow key; other keys may be held too.
+    pub chord: Chord,
+    /// The share of the travel that counts.
+    pub scale: f64,
+}
+
+impl Default for Fine {
+    fn default() -> Self {
+        Self {
+            chord: Chord::SHIFT,
+            scale: crate::surface::runtime::gesture::FINE,
+        }
+    }
+}
+
+/// A knob whose travel depends on the hand's speed: dragged slowly it takes
+/// `slow_px` for a full sweep, dragged quickly `fast_px`, in between by how
+/// fast it goes.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize, Facet)]
+pub struct Sweep {
+    pub slow_px: f64,
+    pub fast_px: f64,
+    /// At or below this speed it is slow, px per ms.
+    #[serde(default = "slow_speed")]
+    #[facet(default = slow_speed())]
+    pub slow: f64,
+    /// At or above this speed it is fast, px per ms.
+    #[serde(default = "fast_speed")]
+    #[facet(default = fast_speed())]
+    pub fast: f64,
+}
+
+fn slow_speed() -> f64 {
+    0.05
+}
+
+fn fast_speed() -> f64 {
+    1.0
+}
+
+/// Set on an item added by a double-click with `chord` held, after the add
+/// rule's own: another kind of item.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Facet)]
+pub struct AddVariant {
+    pub chord: Chord,
+    pub set: Vec<Assign>,
 }
 
 /// What a click with a chord does.
@@ -334,6 +390,23 @@ pub struct Interact {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[facet(default)]
     pub menu: Option<Uuid>,
+    /// The [`Menu`](crate::surface::proto::ControlKind::Menu) node a press
+    /// opens under this control. Click it and pick a row, or press, drag
+    /// onto a row and let go.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[facet(default)]
+    pub opens: Option<Uuid>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[facet(default)]
+    pub fine: Option<Fine>,
+    /// Knobs only.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[facet(default)]
+    pub sweep: Option<Sweep>,
+    /// On a canvas with an [`AddRule`].
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[facet(default)]
+    pub add: Vec<AddVariant>,
 }
 
 impl Interact {
@@ -457,6 +530,10 @@ pub struct MenuItem {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[facet(default)]
     pub submenu: Option<Uuid>,
+    /// Off (dimmed, not picked) while this does not hold.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[facet(default)]
+    pub enabled: Option<Condition>,
 }
 
 impl MenuItem {
@@ -469,6 +546,7 @@ impl MenuItem {
             checked: None,
             check: None,
             submenu: None,
+            enabled: None,
         }
     }
 

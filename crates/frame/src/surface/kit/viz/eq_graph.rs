@@ -1039,8 +1039,8 @@ fn eq_graph(b: &mut Builder<'_>, parent: NodeId, p: &Place) -> NodeId {
             ],
             double_click: Vec::new(),
             keys: Vec::new(),
-            press: Vec::new(),
             menu: Some(band_menu.0),
+            ..Interact::default()
         }
     } else {
         Interact {
@@ -1138,16 +1138,19 @@ fn eq_graph(b: &mut Builder<'_>, parent: NodeId, p: &Place) -> NodeId {
                         addr: ParamAddr::new(ad.band("placement")),
                         value: v,
                     }],
+                    release: Vec::new(),
                 })
                 .chain(std::iter::once(KeyRule {
                     key: "f".into(),
                     commands: vec![Command::Toggle {
                         addr: ParamAddr::new(ad.band("focus")),
                     }],
+                    release: Vec::new(),
                 }))
                 .collect(),
             press: Vec::new(),
             menu: Some(band_menu.0),
+            ..Interact::default()
         }
     };
     let mut hc = Control::new(ControlKind::Handle {

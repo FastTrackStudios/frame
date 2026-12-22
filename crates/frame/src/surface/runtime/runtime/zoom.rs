@@ -6,7 +6,7 @@ use crate::document::proto::NodeId;
 use crate::surface::proto::{
     Axis, Control, ControlKind, DragMode, EditPhase, Grow, ParamAddr, Zoom,
 };
-use crate::surface::runtime::gesture::{Bounds, FINE, Input, Output};
+use crate::surface::runtime::gesture::{Bounds, Input, Output};
 
 use super::{EngineCall, Runtime};
 
@@ -151,7 +151,7 @@ impl Runtime {
             }
             Input::Move { y, mods, .. } => {
                 let r = self.ui.reach.as_mut()?;
-                let k = if mods.fine { FINE } else { 1.0 };
+                let k = super::ui::fine_scale(control, mods);
                 if matches!(mode, DragMode::Free | DragMode::YOnly) {
                     r.v -= (y - r.last_y) / area.height.max(1.0) * k;
                 } else {

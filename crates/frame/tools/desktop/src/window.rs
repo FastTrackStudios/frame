@@ -574,6 +574,16 @@ impl ApplicationHandler for App {
                     self.player.context(at, t);
                 }
             }
+            WindowEvent::MouseInput {
+                state: ElementState::Released,
+                button: MouseButton::Right,
+                ..
+            } => self.player.context_release(t),
+            WindowEvent::KeyboardInput { event, .. } if event.state == ElementState::Released => {
+                if let Some(key) = input::key(&event.logical_key) {
+                    self.player.key_up(key, t);
+                }
+            }
             WindowEvent::Ime(Ime::Commit(text)) => {
                 self.player.text(&text);
             }

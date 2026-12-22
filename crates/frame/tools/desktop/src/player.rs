@@ -372,7 +372,8 @@ impl Player {
 
     /// Capture lost (window blurred).
     pub fn cancel(&mut self, t: f64) {
-        let calls = self.rt.pointer(Input::Cancel { t }, t);
+        let mut calls = self.rt.pointer(Input::Cancel { t }, t);
+        calls.extend(self.rt.release_keys(t));
         self.dragging = None;
         self.dispatch(calls);
     }
@@ -390,6 +391,8 @@ impl Player {
     /// selection, else the last-clicked control. False when nothing took
     /// it (the host may use it: Escape quits).
     pub fn key(&mut self, key: Key, mods: Modifiers, t: f64) -> bool {
+        // The window says when it comes up (`key_up`).
+        self.rt.set_key_ups(true);
         if let Some(calls) = self.rt.key(key, mods, t) {
             self.dispatch(calls);
             return true;
@@ -401,6 +404,11 @@ impl Player {
         let calls = self.rt.feed(id, Input::Key { key, mods }, t);
         self.dispatch(calls);
         true
+    }
+
+    pub fn key_up(&mut self, key: Key, t: f64) {
+        let calls = self.rt.key_up(key, t);
+        self.dispatch(calls);
     }
 
     /// Typed text (key characters, IME commits) into the field being
@@ -425,6 +433,13 @@ impl Player {
     pub fn context(&mut self, at: (f64, f64), t: f64) {
         self.cursor = Some(at);
         let calls = self.rt.context_click(at.0, at.1, t);
+        self.dispatch(calls);
+    }
+
+    /// The right button came up: a menu row it was dragged onto is picked.
+    pub fn context_release(&mut self, t: f64) {
+        let (x, y) = self.cursor.unwrap_or_default();
+        let calls = self.rt.context_release(x, y, t);
         self.dispatch(calls);
     }
 

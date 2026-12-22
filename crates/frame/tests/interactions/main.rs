@@ -5,6 +5,7 @@ mod between;
 mod common;
 mod draw;
 mod feeds;
+mod hands;
 mod peaks;
 mod popover;
 mod stretch;

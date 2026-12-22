@@ -54,6 +54,9 @@ user would.
 | Spectrum peaks to grab | `Control::peaks` (`PeakRule`), slots `PeakMarker` / `PeakLabel` | While the pointer rests on a canvas, the peaks of a spectrum feed are found, followed and marked. Dragging a marker adds an item there and drags it. `Runtime::peaks` |
 | Curves over whole feeds | `InputSource::Feed`, `CurveInputs::feeds` | A curve provider can read a feed's whole latest frame, with the band its bins cover. Evaluated once per new frame. |
 | Shared-element transition | `ControlKind::Transition` (`Transition { when, into, delay_ms, ms, easing, stretch, fade }`, `Fade`) | A subtree shrinks or grows into another part's place while a condition holds, and back, with other parts fading on their own times. It can be turned half-way. What is away or faded out is not hit, and popovers anchored in it go down. `Runtime::transition_progress` |
+| Held keys | `KeyRule::release`, `Runtime::{set_key_ups, key_up, release_keys}` | What a key does when it goes down it undoes when it comes up. Momentary buttons and footswitches are held by Space or Enter. Only on hosts that send key-ups. |
+| The feel of a drag | `Interact::fine` (`Fine { chord, scale }`), `Interact::sweep` (`Sweep`) | Which keys make a drag fine, and by how much. A knob's travel can depend on how fast the hand goes. |
+| Press-drag-release menus | `Interact::opens`, `MenuItem::enabled`, `Runtime::context_release` | A control opens a menu under it on the press. A row is picked with a second click, or by dragging onto it and letting go. The popover it is on stays up meanwhile. Rows can be off. |
 | Filling between two curves | `Control::between` (`CurveRef { provider, inputs, series }`) | A curve's `Area` slots fill up to another curve over the same axes instead of down to the baseline. |
 | Lint and library | `design-lint`, `library_proto::Signature` | Templated controls are validated as item 1, and new kinds get their slot rules. Floating controls are skipped for overlap. The signature covers every item of a repeat, plus rule, command and zoom params. |
 | Headless scripts | `frame --script select-handle \| add-on-canvas \| rename-handle \| marquee \| context-handle` | Scripted input goes through the window mapping. The report JSON includes the selection, the open menus and the editing text. |
@@ -76,7 +79,7 @@ user would.
 - ✅ Symmetric dB axis, with nodes pinned at the edges.
 - ✅ Range steps ±3/6/12/18/24/30 [frame-general: `Zoom` on a choice param]. The default is ±12, as signal uses.
 - ✅ Range selector: a cycle button, where a double-click resets it [frame-general: `ButtonMode::Cycle`, `Interact::double_click`].
-- 🟡 The Dioxus selector is a `<select>` dropdown; frame's range control is a cycle button. A dropdown could be built from a `Menu`.
+- 🟡 The Dioxus selector is a `<select>` dropdown; frame's range control is a cycle button. A dropdown is a control that `opens` a `Menu`.
 - ✅ The dB numerals follow the range [readouts with `ValueFormat::labels`].
 - ✅ Auto-range: with `grow`, dragging a band past the edge widens the range, eased, and the band stays under the pointer [frame-general `Zoom::{ease_ms, grow}`]. The GPU glow behind the traces follows the range at once, not eased.
 
@@ -98,8 +101,8 @@ user would.
 - ✅ Empty-area right-click menu with "Add Band Here".
 - 🟡 The Dioxus row reads "Add {Shape}"; frame's shape comes from the zones when you click. A per-point label needs a readout of the would-be shape.
 - ✅ "No free band slots" behaviour: nothing is added.
-- 🟡 Frame shows no disabled row for this.
-- ❌ Alt / Alt+Shift double-click to create a dynamic / spectral band. There are no dynamics modes (see §1).
+- 🟡 Frame shows no disabled row for this. A row can be off by a condition (`MenuItem::enabled`), but no param says that the bands are used up.
+- 🟡 Alt / Alt+Shift double-click to create a dynamic / spectral band. A double-click with a chord can set more on the new band (`Interact::add` [frame-general]). There are no dynamics modes to set (see §1).
 
 ## 4. Band interactions
 
@@ -136,7 +139,7 @@ user would.
 - ✅ Escape clears the selection.
 - ✅ Placement keys m/s/l/r/n and focus f act on the selection [frame-general `KeyRule`].
 - ❌ The `d` delta toggle. There is no global delta param on the graph wire.
-- ❌ `b` / Shift+B sweep. This needs key-up events and a held-state restore, and the runtime has no key-up input yet.
+- 🟡 `b` / Shift+B sweep. A key can now do something while it is held (`KeyRule::release` [frame-general]). The sweep itself needs a solo or listen param to hold, which isn't on the graph wire.
 - ❌ A cursor change. Dioxus has none either.
 
 ## 5. Band panel (Dioxus "popup")

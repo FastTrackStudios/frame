@@ -25,6 +25,6 @@ pub use curves::{CurveInputs, CurveRegistry, FeedValues, Series};
 pub use fit::{FitInputs, FitItem, FitRegistry};
 pub use gesture::{Bounds, Input, Key, Modifiers};
 pub use runtime::text::{EditView, TextMeasure};
-pub use runtime::{EngineCall, Runtime, Surface};
+pub use runtime::{EngineCall, Runtime, Surface, UiMark};
 pub use visual::ControlState;
 pub use visual_ui::Interaction;

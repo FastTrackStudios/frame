@@ -175,7 +175,7 @@ fn collect(control: &Control, [params, actions, streams, collections]: &mut [BTr
                     InputSource::Param { addr } => {
                         params.insert(addr.0.clone());
                     }
-                    InputSource::Stream { id, .. } => {
+                    InputSource::Stream { id, .. } | InputSource::Feed { id } => {
                         streams.insert(id.0.clone());
                     }
                     InputSource::Const { .. } => {}
@@ -195,6 +195,12 @@ fn collect(control: &Control, [params, actions, streams, collections]: &mut [BTr
             }
         }
         _ => {}
+    }
+    if let Some(action) = control.draw.as_ref().and_then(|d| d.action.as_ref()) {
+        actions.insert(action.0.clone());
+    }
+    if let Some(peaks) = &control.peaks {
+        streams.insert(peaks.feed.0.clone());
     }
     for binding in control
         .binding

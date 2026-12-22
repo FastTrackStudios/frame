@@ -25,7 +25,7 @@ use web_time::Instant;
 
 use crate::document::proto::{NodeId, PaintKind, Scene};
 use crate::surface::proto::{Catalog, ParamAddr, ParamValue, Source as Binding, TextValue};
-use crate::surface::runtime::{Bounds, EngineCall, Input, Runtime, Surface};
+use crate::surface::runtime::{Bounds, EngineCall, Input, Key, Runtime, Surface};
 use vello::wgpu;
 use vello::{AaConfig, Renderer, RendererOptions};
 
@@ -182,6 +182,7 @@ pub struct LiveSurface {
     /// needle's spring finishes its move rather than freezing mid-way.
     settle_until: Option<Instant>,
     drew_transition: bool,
+    key_ups: bool,
     error: Option<String>,
     /// Fill the element exactly rather than fit it (pictures).
     stretch: bool,
@@ -347,6 +348,7 @@ impl LiveSurface {
             animate: true,
             settle_until: None,
             drew_transition: false,
+            key_ups: false,
             error: None,
         };
         me.install(Runtime::new(surface, cat))?;
@@ -355,6 +357,7 @@ impl LiveSurface {
 
     /// Lay out a runtime and make it the one running.
     fn install(&mut self, mut rt: Runtime) -> Result<(), String> {
+        rt.set_key_ups(self.key_ups);
         rt.set_text_measure(std::sync::Arc::new(
             |data: &crate::document::proto::TextData, text: &str| {
                 crate::render::text_advance(
@@ -777,9 +780,57 @@ impl LiveSurface {
         self.dirty |= self.rt.ui_mark() != before;
     }
 
+    /// A right-click: the menu of what is there.
+    pub fn context_click(&mut self, x: f64, y: f64) {
+        let t = self.t();
+        let at = self.view.to_surface(x, y);
+        self.cursor = Some(at);
+        let calls = self.rt.context_click(at.0, at.1, t);
+        self.dispatch(calls);
+        self.dirty = true;
+    }
+
+    /// The right button came up: a menu row it was dragged onto is picked.
+    pub fn context_release(&mut self) {
+        let t = self.t();
+        let (x, y) = self.cursor.unwrap_or_default();
+        let calls = self.rt.context_release(x, y, t);
+        self.dispatch(calls);
+        self.dirty = true;
+    }
+
+    /// A key went down (or repeats); false when nothing here uses it.
+    pub fn key(&mut self, key: Key, mods: Modifiers) -> bool {
+        let t = self.t();
+        let Some(calls) = self.rt.key(key, mods, t) else {
+            return false;
+        };
+        self.dispatch(calls);
+        self.dirty = true;
+        true
+    }
+
+    /// Say that this host calls [`Self::key_up`] (see
+    /// [`Runtime::set_key_ups`]).
+    pub fn set_key_ups(&mut self, sends: bool) {
+        self.key_ups = sends;
+        self.rt.set_key_ups(sends);
+    }
+
+    /// A key came up.
+    pub fn key_up(&mut self, key: Key) {
+        let t = self.t();
+        let calls = self.rt.key_up(key, t);
+        self.dispatch(calls);
+        self.dirty = true;
+    }
+
+    /// Capture and the keyboard went elsewhere: a drag ends, held keys are
+    /// let go.
     pub fn cancel(&mut self) {
         let t = self.t();
-        let calls = self.rt.pointer(Input::Cancel { t }, t);
+        let mut calls = self.rt.pointer(Input::Cancel { t }, t);
+        calls.extend(self.rt.release_keys(t));
         self.dragging = None;
         self.dispatch(calls);
     }

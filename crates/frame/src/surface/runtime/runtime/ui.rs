@@ -6,15 +6,17 @@
 
 use std::collections::HashMap;
 
+use uuid::Uuid;
+
 use crate::document::proto::{NodeId, NodeKind};
 use crate::surface::proto::{
-    Binding, Chord, ClickAction, Command, Condition, Control, ControlKind, DragMode, EditPhase,
-    ItemRole, ParamAddr, ParamKind, Placement, Show, Source,
+    Assign, Binding, Chord, ClickAction, Command, Condition, Control, ControlKind, DragMode,
+    EditPhase, ParamAddr, ParamKind, Placement, Show, Source,
 };
 
 use super::repeat::{bind_context, instance_id};
 use super::{EngineCall, Runtime};
-use crate::surface::runtime::gesture::{Bounds, FINE, Gesture, Input, Key, Modifiers, Output};
+use crate::surface::runtime::gesture::{Bounds, Gesture, Input, Key, Modifiers, Output};
 
 /// Pointer travel (px) past which a press is a drag, not a click.
 pub const CLICK_SLOP: f64 = 3.0;
@@ -31,6 +33,7 @@ pub(crate) struct Press {
     pub deferred: Vec<Command>,
     /// Item of the pressed control (for deferred commands).
     pub item: Option<(NodeId, u32)>,
+    pub mods: Modifiers,
     /// The press only ran commands: no drag follows.
     pub inert: bool,
 }
@@ -56,7 +59,23 @@ pub(crate) struct OpenMenu {
     /// The canvas point it was opened at (for `Add`): (canvas, u, v).
     pub point: Option<(NodeId, f64, f64)>,
     pub active: Option<usize>,
+    /// The control it was opened from.
+    pub from: Option<NodeId>,
 }
+
+/// The press that opened a menu, while it is held.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct MenuPress {
+    at: (f64, f64),
+    t: f64,
+    moved: bool,
+}
+
+/// A menu's press shorter than this is a click: the menu stays.
+const MENU_PRESS_MS: f64 = 150.0;
+
+/// How opaque a menu row is while it is off.
+pub(super) const ROW_OFF: f64 = 0.4;
 
 /// A group drag: the grabbed handle, and every moved handle's unit point
 /// at the start.
@@ -94,6 +113,8 @@ pub(crate) struct Ui {
     /// The drag mode the last move chose (a release keeps it).
     pub drag_mode: Option<DragMode>,
     pub menus: Vec<OpenMenu>,
+    pub menu_press: Option<MenuPress>,
+    pub held_keys: Vec<super::keys::HeldKey>,
     pub edit: Option<Edit>,
     /// Keyboard target for plain keys (the last-pressed control).
     pub focus: Option<NodeId>,
@@ -155,6 +176,55 @@ pub fn chord(mods: Modifiers) -> Chord {
         shift: mods.fine,
         command: mods.alt,
         option: mods.option,
+    }
+}
+
+/// The keys of a control's fine drag, and its scale.
+fn fine_of(control: &Control) -> crate::surface::proto::Fine {
+    control
+        .interact
+        .as_ref()
+        .and_then(|i| i.fine)
+        .unwrap_or_default()
+}
+
+/// What a drag or a wheel is scaled by with `mods` (already [`finely`]).
+pub(super) fn fine_scale(control: &Control, mods: Modifiers) -> f64 {
+    if mods.fine {
+        fine_of(control).scale
+    } else {
+        1.0
+    }
+}
+
+/// `input` with [`Modifiers::fine`] meaning this control's fine keys.
+pub(super) fn finely(control: &Control, mut input: Input) -> Input {
+    let Some(f) = control.interact.as_ref().and_then(|i| i.fine) else {
+        return input;
+    };
+    if let Input::Down { mods, .. }
+    | Input::Move { mods, .. }
+    | Input::Wheel { mods, .. }
+    | Input::Key { mods, .. } = &mut input
+    {
+        let (c, held) = (f.chord, chord(*mods));
+        mods.fine = c != Chord::NONE
+            && (!c.shift || held.shift)
+            && (!c.command || held.command)
+            && (!c.option || held.option);
+        // Then it is not also the press that resets.
+        mods.alt &= !c.command;
+    }
+    input
+}
+
+/// `c` without the keys of the control's fine drag (which may ride along).
+fn unfine(control: &Control, c: Chord) -> Chord {
+    let f = fine_of(control).chord;
+    Chord {
+        shift: c.shift && !f.shift,
+        command: c.command && !f.command,
+        option: c.option && !f.option,
     }
 }
 
@@ -373,7 +443,8 @@ impl Runtime {
         let over_me = self
             .ui
             .hover
-            .is_some_and(|h| h == id || self.floating_root(h) == Some(id));
+            .is_some_and(|h| h == id || self.floating_root(h) == Some(id))
+            || self.menu_holder() == Some(id);
         match show {
             Show::Always => true,
             // One that lingers can be gone onto, and then stays.
@@ -834,8 +905,12 @@ impl Runtime {
                     })
                 })
             });
+        let holder = self
+            .menu_holder()
+            .filter(|r| self.expansion.contexts.contains_key(r));
+        let over_context = over_context.or(holder);
         let next = item(self.captured.filter(handle))
-            .or_else(|| item(self.ui.hover.filter(handle)))
+            .or_else(|| item(self.ui.hover.filter(handle).filter(|_| holder.is_none())))
             .or_else(|| {
                 if over_context.is_some() || self.ui.edit.is_some() {
                     self.ui.active
@@ -871,7 +946,7 @@ impl Runtime {
         if bind_context(&mut self.surface, &mut self.expansion, root, n) {
             for id in self.surface.scene.walk(root) {
                 if let Some(c) = self.surface.controls.get(&id) {
-                    self.gestures.insert(id, Gesture::new(c.kind.clone()));
+                    self.gestures.insert(id, Gesture::of(c));
                 }
             }
         }
@@ -1031,6 +1106,17 @@ impl Runtime {
         v: f64,
         t: f64,
     ) -> (Vec<EngineCall>, Option<NodeId>) {
+        self.add_with(canvas, (u, v), Chord::NONE, t)
+    }
+
+    /// [`Self::add_at`], as the variant of the add `held` picks.
+    fn add_with(
+        &mut self,
+        canvas: NodeId,
+        (u, v): (f64, f64),
+        held: Chord,
+        t: f64,
+    ) -> (Vec<EngineCall>, Option<NodeId>) {
         let mut calls = Vec::new();
         let Some(control) = self.surface.controls.get(&canvas).cloned() else {
             return (calls, None);
@@ -1065,10 +1151,16 @@ impl Runtime {
             let keep = zone.as_ref().is_none_or(|z| z.keep_y);
             self.set_real(&resolve(a), if keep { yv } else { 0.0 }, t, &mut calls);
         }
+        let variant: &[Assign] = control
+            .interact
+            .as_ref()
+            .and_then(|i| i.add.iter().find(|a| a.chord == held))
+            .map_or(&[], |a| &a.set);
         for s in rule
             .set
             .iter()
             .chain(zone.iter().flat_map(|z| z.set.iter()))
+            .chain(variant.iter())
         {
             self.set_real(&resolve(&s.addr), s.value, t, &mut calls);
         }
@@ -1135,6 +1227,7 @@ impl Runtime {
             deferred: Vec::new(),
             item: hit.and_then(|h| self.item_of(h)),
             inert: false,
+            mods,
         });
         self.ui.outside = None;
         self.ui.group = None;
@@ -1182,6 +1275,17 @@ impl Runtime {
             }
             ControlKind::Popover { .. } | ControlKind::Menu { .. } => return calls,
             _ => {}
+        }
+        if let Some(menu) = control.interact.as_ref().and_then(|i| i.opens) {
+            self.captured = None;
+            self.ui.press = None;
+            self.drop_menu(id, menu);
+            self.ui.menu_press = Some(MenuPress {
+                at: (x, y),
+                t,
+                moved: false,
+            });
+            return calls;
         }
         if let Some(interact) = control.interact.clone() {
             let action = interact
@@ -1233,6 +1337,9 @@ impl Runtime {
             p.moved = true;
         }
         let Some(id) = self.captured else {
+            if let Some(p) = &mut self.ui.menu_press {
+                p.moved |= (x - p.at.0).hypot(y - p.at.1) > CLICK_SLOP;
+            }
             self.ui.hover = self.hit(x, y);
             if let Some(depth) = self.menu_at(x, y) {
                 self.menu_hover(depth.0, depth.1);
@@ -1305,6 +1412,12 @@ impl Runtime {
         let mut calls = Vec::new();
         let press = self.ui.press.take();
         self.ui.marquee = None;
+        match input {
+            Input::Up { x, y, .. } if self.captured.is_none() => {
+                return self.end_menu_press(x, y, t);
+            }
+            _ => self.ui.menu_press = None,
+        }
         let Some(id) = self.captured else {
             return calls;
         };
@@ -1376,7 +1489,7 @@ impl Runtime {
                 (lx - b.x) / b.width.max(1.0),
                 1.0 - (ly - b.y) / b.height.max(1.0),
             );
-            let (mut calls, new) = self.add_at(id, u, v, t);
+            let (mut calls, new) = self.add_with(id, (u, v), chord(p.mods), t);
             // The new item is under the hand: keep dragging it.
             if let Some(h) = new {
                 self.captured = Some(h);
@@ -1435,7 +1548,7 @@ impl Runtime {
         let mut calls = Vec::new();
         if let Input::Wheel { notches, mods } = input {
             let c = chord(mods);
-            let unfine = Chord { shift: false, ..c };
+            let unfine = unfine(control, c);
             let rule = interact
                 .wheel
                 .iter()
@@ -1445,7 +1558,11 @@ impl Runtime {
                 })
                 .cloned();
             if let Some(r) = rule {
-                self.nudge(&r.target, notches, r.step, mods.fine, t, &mut calls);
+                let k = match finely(control, input) {
+                    Input::Wheel { mods, .. } => fine_scale(control, mods),
+                    _ => 1.0,
+                };
+                self.nudge(&r.target, notches, r.step * k, t, &mut calls);
                 return calls;
             }
         }
@@ -1457,7 +1574,7 @@ impl Runtime {
         // condition holds; a release keeps the mode of the last move.
         let mode = mods.map_or(self.ui.drag_mode.unwrap_or(DragMode::Free), |m| {
             let c = chord(m);
-            let unfine = Chord { shift: false, ..c };
+            let unfine = unfine(control, c);
             interact
                 .drag
                 .iter()
@@ -1486,6 +1603,7 @@ impl Runtime {
             }
             other => other,
         };
+        let input = finely(control, input);
         let follow = self.follow_zoom(control);
         if matches!(input, Input::Down { .. }) {
             self.ui.wheel_drag = Some(uv.1);
@@ -1493,7 +1611,7 @@ impl Runtime {
         let mut outputs = self
             .gestures
             .entry(id)
-            .or_insert_with(|| Gesture::new(control.kind.clone()))
+            .or_insert_with(|| Gesture::of(control))
             .point(input, uv, area);
         let held = self.reach(control, input, uv.1, (area, mode), t, &mut calls);
         if let (true, Some(o)) = (matches!(input, Input::Tick { .. }), &follow) {
@@ -1589,7 +1707,6 @@ impl Runtime {
         addr: &ParamAddr,
         notches: f64,
         step: f64,
-        fine: bool,
         t: f64,
         calls: &mut Vec<EngineCall>,
     ) {
@@ -1604,7 +1721,7 @@ impl Runtime {
                     .clamp(0.0, k))
                     / k
             }
-            None => (now + notches * step * if fine { FINE } else { 1.0 }).clamp(0.0, 1.0),
+            None => (now + notches * step).clamp(0.0, 1.0),
         };
         let b = Binding::param(addr.0.clone());
         self.send(&b, next, EditPhase::End, t, calls);
@@ -1640,12 +1757,6 @@ impl Runtime {
             return calls;
         };
         let item = self.expansion.item_of(id);
-        let menu = match item {
-            Some((_, n)) if self.expansion.template_nodes.contains(&NodeId(menu)) => {
-                instance_id(NodeId(menu), n)
-            }
-            _ => NodeId(menu),
-        };
         let point = match control.kind {
             ControlKind::Canvas { .. } => {
                 self.ui.selected.clear();
@@ -1666,21 +1777,102 @@ impl Runtime {
                 None
             }
         };
+        self.show_menu(id, menu, (x + MENU_OFFSET, y + MENU_OFFSET), (item, point));
+        self.ui.menu_press = Some(MenuPress {
+            at: (x, y),
+            t,
+            moved: false,
+        });
+        self.update_active();
+        calls
+    }
+
+    fn show_menu(
+        &mut self,
+        from: NodeId,
+        menu: Uuid,
+        at: (f64, f64),
+        (item, point): (Option<(NodeId, u32)>, Option<(NodeId, f64, f64)>),
+    ) {
+        let node = match item {
+            Some((_, n)) if self.expansion.template_nodes.contains(&NodeId(menu)) => {
+                instance_id(NodeId(menu), n)
+            }
+            _ => NodeId(menu),
+        };
         if let Some((_, n)) = item
-            && self.expansion.contexts.contains_key(&menu)
+            && self.expansion.contexts.contains_key(&node)
         {
-            self.rebind_menu(menu, n);
+            self.rebind_menu(node, n);
         }
-        self.ui.menus.push(OpenMenu {
-            node: menu,
-            at: (x + MENU_OFFSET, y + MENU_OFFSET),
+        self.ui.menus = vec![OpenMenu {
+            node,
+            at,
             item,
             point,
             active: None,
-        });
+            from: Some(from),
+        }];
+    }
+
+    /// Open control `id`'s own menu under it (over it, where there is no
+    /// room).
+    fn drop_menu(&mut self, id: NodeId, menu: Uuid) {
+        let Some(b) = self.anchor_box(id) else {
+            return;
+        };
+        let item = self.item_of(id);
+        self.show_menu(id, menu, (b.x, b.y + b.height), (item, None));
+        let Some(m) = self.ui.menus.first().map(|m| m.node) else {
+            return;
+        };
+        let h = self.surface.scene.node(m).map_or(0.0, |n| n.size.height);
+        let stage = self.stage_of(m).unwrap_or_default();
+        if b.y + b.height + h > stage.y + stage.height && b.y - h >= stage.y {
+            self.ui.menus[0].at.1 = b.y - h;
+        }
         self.update_active();
-        let _ = t;
+    }
+
+    /// Whether a menu's row can be picked now.
+    fn row_on(&self, row: &crate::surface::proto::MenuItem) -> bool {
+        row.selectable() && row.enabled.as_ref().is_none_or(|c| self.holds(c))
+    }
+
+    /// The popover an open menu was opened from: it stays while it is open.
+    pub(super) fn menu_holder(&self) -> Option<NodeId> {
+        self.floating_root(self.ui.menus.first()?.from?)
+    }
+
+    /// The button that opened a context menu came up at (`x`, `y`): dragged
+    /// onto a row, that row is picked. Hosts that open menus on the press
+    /// call this on its release.
+    pub fn context_release(&mut self, x: f64, y: f64, t: f64) -> Vec<EngineCall> {
+        self.advance_ui(t);
+        let calls = self.end_menu_press(x, y, t);
+        self.advance_ui(t);
         calls
+    }
+
+    fn end_menu_press(&mut self, x: f64, y: f64, t: f64) -> Vec<EngineCall> {
+        let Some(p) = self.ui.menu_press.take() else {
+            return Vec::new();
+        };
+        let far = p.moved || (x - p.at.0).hypot(y - p.at.1) > CLICK_SLOP;
+        if !far || t - p.t < MENU_PRESS_MS {
+            return Vec::new();
+        }
+        match self.menu_at(x, y) {
+            Some((depth, row)) => self.menu_activate(depth, row, t),
+            None => {
+                let from = self.ui.menus.first().and_then(|m| m.from);
+                if self.hit(x, y).is_none_or(|h| Some(h) != from) {
+                    self.ui.menus.clear();
+                    self.update_active();
+                }
+                Vec::new()
+            }
+        }
     }
 
     /// Bind a context menu (and its submenus) to item `n`.
@@ -1729,7 +1921,7 @@ impl Runtime {
             }
             let (dx, dy) = self.displacement(m.node);
             let row = self.menu_items(m.node).iter().position(|it| {
-                it.selectable()
+                self.row_on(it)
                     && self.box_of(NodeId(it.row)).is_some_and(|b| {
                         inside(
                             &Bounds {
@@ -1795,6 +1987,7 @@ impl Runtime {
             item: m.item,
             point: m.point,
             active: None,
+            from: m.from,
         });
     }
 
@@ -1804,7 +1997,7 @@ impl Runtime {
             return Vec::new();
         };
         let items = self.menu_items(m.node);
-        let Some(item) = items.get(row) else {
+        let Some(item) = items.get(row).filter(|i| self.row_on(i)) else {
             return Vec::new();
         };
         if item.submenu.is_some() && item.commands.is_empty() {
@@ -1835,7 +2028,7 @@ impl Runtime {
         let selectable: Vec<usize> = items
             .iter()
             .enumerate()
-            .filter(|(_, i)| i.role == ItemRole::Action)
+            .filter(|(_, i)| self.row_on(i))
             .map(|(i, _)| i)
             .collect();
         let step = |dir: isize| {
@@ -1863,7 +2056,7 @@ impl Runtime {
                         let first = self
                             .menu_items(sub.node)
                             .iter()
-                            .position(|i| i.role == ItemRole::Action);
+                            .position(|i| self.row_on(i));
                         self.ui.menus[depth + 1].active = first;
                     }
                 }
@@ -1931,6 +2124,7 @@ impl Runtime {
             Key::Char(c) if !mods.alt && !self.ui.selected.is_empty() => {
                 let mut calls = Vec::new();
                 let mut any = false;
+                let repeat = self.is_key_held(key);
                 for s in self.ui.selected.clone() {
                     let Some(rule) = self
                         .surface
@@ -1946,8 +2140,20 @@ impl Runtime {
                     else {
                         continue;
                     };
-                    any = true;
                     let item = self.item_of(s);
+                    if !rule.release.is_empty() {
+                        // It would never be let go.
+                        if !self.key_ups {
+                            continue;
+                        }
+                        any = true;
+                        // Held, it repeats.
+                        if repeat {
+                            continue;
+                        }
+                        self.hold_key(key, (s, item), &rule.release);
+                    }
+                    any = true;
                     calls.extend(self.run(&rule.commands, item, None, t));
                 }
                 if any {
@@ -1961,6 +2167,16 @@ impl Runtime {
             || matches!(key, Key::Escape | Key::Tab | Key::Char(_))
         {
             return None;
+        }
+        if let Some(calls) = self.press_by_key(target, key, t) {
+            return Some(calls);
+        }
+        let opens = |c: &Control| c.interact.as_ref().and_then(|i| i.opens);
+        if matches!(key, Key::Space | Key::Enter)
+            && let Some(menu) = self.surface.controls.get(&target).and_then(opens)
+        {
+            self.drop_menu(target, menu);
+            return Some(Vec::new());
         }
         Some(self.feed(target, Input::Key { key, mods }, t))
     }

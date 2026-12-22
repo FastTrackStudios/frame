@@ -27,7 +27,7 @@ use crate::surface::proto::{
     Binding, Catalog, ControlKind, EntryId, ParamAddr, ParamValue, Source, StreamFrame,
 };
 use crate::surface::runtime::{
-    Bounds, CurveRegistry, EngineCall, FitRegistry, Input, Modifiers, Runtime, Surface,
+    Bounds, CurveRegistry, EngineCall, FitRegistry, Input, Key, Modifiers, Runtime, Surface, UiMark,
 };
 use kurbo::Affine;
 
@@ -237,6 +237,10 @@ pub struct Embed {
     transitioning: bool,
     /// A button is down (no relayout mid-gesture).
     pressed: bool,
+    /// The keys held during a press, and as the host last said.
+    press_mods: Modifiers,
+    mods: Option<Modifiers>,
+    key_ups: bool,
     /// Last frame of each feed, replayed into a rebuilt runtime.
     frames: HashMap<EntryId, StreamFrame>,
     font: Font,
@@ -283,6 +287,9 @@ impl Embed {
             dirty: true,
             transitioning: false,
             pressed: false,
+            press_mods: Modifiers::default(),
+            mods: None,
+            key_ups: false,
             frames: HashMap::new(),
             font: Font::default(),
             builds: 1,
@@ -425,6 +432,7 @@ impl Embed {
         let mut runtime =
             Runtime::new(built.surface, self.catalog.clone()).with_curves(self.curves.clone());
         *runtime.fits_mut() = self.fits.clone();
+        runtime.set_key_ups(self.key_ups);
         runtime.apply_values(values);
         for f in self.frames.values() {
             runtime.apply_frame(f.clone(), 0.0);
@@ -671,9 +679,12 @@ impl Embed {
                 let hit = self.runtime.hit(x, y);
                 out.handled = hit.is_some();
                 self.pressed = true;
-                // A cmd/ctrl-click resets, like a double-click.
+                self.press_mods = mods;
+                // A cmd/ctrl-click resets, like a double-click, where the
+                // design gives it no other meaning.
                 if mods.alt
                     && let Some(id) = hit
+                    && !self.has_rules(id)
                 {
                     out.calls = self.runtime.feed(id, Input::DoubleClick, t);
                 } else {
@@ -686,7 +697,7 @@ impl Embed {
                         x,
                         y,
                         t,
-                        mods: Modifiers::default(),
+                        mods: self.mods_now(),
                     },
                     t,
                 );
@@ -696,10 +707,21 @@ impl Embed {
                 out.calls = self.runtime.pointer(Input::Up { x, y, t }, t);
                 out.handled = true;
                 self.pressed = false;
+                self.press_mods = Modifiers::default();
             }
             Pointer::DoubleClick { x, y, .. } => {
                 if let Some(id) = self.runtime.hit(x, y) {
-                    out.calls = self.runtime.feed(id, Input::DoubleClick, t);
+                    out.calls = if self.has_rules(id) {
+                        // The second press, and what it makes stays in the
+                        // hand until it comes up.
+                        self.pressed = true;
+                        let mods = self.mods_now();
+                        let mut calls = self.runtime.pointer(Input::Down { x, y, t, mods }, t);
+                        calls.extend(self.runtime.pointer(Input::DoubleClick, t));
+                        calls
+                    } else {
+                        self.runtime.feed(id, Input::DoubleClick, t)
+                    };
                     out.handled = true;
                 }
             }
@@ -722,6 +744,11 @@ impl Embed {
                 self.runtime.pointer_left(t);
             }
         }
+        self.after_input(before, &mut out);
+        out
+    }
+
+    fn after_input(&mut self, before: UiMark, out: &mut Handled) {
         if !out.calls.is_empty() || self.runtime.ui_mark() != before {
             out.redraw = true;
             self.dirty = true;
@@ -731,7 +758,79 @@ impl Embed {
             self.settle();
             out.redraw |= self.builds != before;
         }
+    }
+
+    /// Whether the design says what presses on `id` do, beyond its kind.
+    fn has_rules(&self, id: NodeId) -> bool {
+        self.runtime.surface().controls.get(&id).is_some_and(|c| {
+            matches!(
+                c.kind,
+                ControlKind::Canvas { .. } | ControlKind::TextField { .. }
+            ) || c.interact.as_ref().is_some_and(|i| !i.is_empty())
+        })
+    }
+
+    fn mods_now(&self) -> Modifiers {
+        self.mods.unwrap_or(self.press_mods)
+    }
+
+    /// The modifier keys held now, for hosts that say when they change: a
+    /// drag turns fine half-way. Without this a drag keeps those of its
+    /// press.
+    pub fn set_modifiers(&mut self, mods: Modifiers) {
+        self.mods = Some(mods);
+    }
+
+    /// Something done to the runtime that is not a pointer event.
+    fn through(&mut self, f: impl FnOnce(&mut Runtime) -> Option<Vec<EngineCall>>) -> Handled {
+        let mut out = Handled::default();
+        let before = self.runtime.ui_mark();
+        if let Some(calls) = f(&mut self.runtime) {
+            out.calls = calls;
+            out.handled = true;
+            out.redraw = true;
+            self.dirty = true;
+        }
+        self.after_input(before, &mut out);
         out
+    }
+
+    /// A right-click, for hosts that leave it to the design: opens the menu
+    /// of what is there. Not handled when that has none.
+    pub fn context_click(&mut self, x: f64, y: f64, t: f64) -> Handled {
+        let (x, y) = (x / self.scale, y / self.scale);
+        self.through(|rt| {
+            let calls = rt.context_click(x, y, t);
+            (!calls.is_empty() || !rt.open_menus().is_empty()).then_some(calls)
+        })
+    }
+
+    /// The right button came up: a row it was dragged onto is picked.
+    pub fn context_release(&mut self, x: f64, y: f64, t: f64) -> Handled {
+        let (x, y) = (x / self.scale, y / self.scale);
+        self.through(|rt| Some(rt.context_release(x, y, t)))
+    }
+
+    /// A key went down (or repeats). Not handled when nothing here uses it.
+    pub fn key(&mut self, key: Key, mods: Modifiers, t: f64) -> Handled {
+        self.through(|rt| rt.key(key, mods, t))
+    }
+
+    /// Say that this host calls [`Self::key_up`] (see
+    /// [`Runtime::set_key_ups`]).
+    pub fn set_key_ups(&mut self, sends: bool) {
+        self.key_ups = sends;
+        self.runtime.set_key_ups(sends);
+    }
+
+    /// A key came up.
+    pub fn key_up(&mut self, key: Key, t: f64) -> Handled {
+        self.through(|rt| Some(rt.key_up(key, t)))
+    }
+
+    /// The keyboard went elsewhere: held keys are let go.
+    pub fn release_keys(&mut self, t: f64) -> Handled {
+        self.through(|rt| Some(rt.release_keys(t)))
     }
 }
 

@@ -398,6 +398,33 @@ holds, and back when it does not, with other nodes fading on their own times:
   part can't be pressed; what stands in its place can. Place the wrapper
   absolutely, not by an auto layout.
 
+### Keys, menus and the feel of a drag (`interact`)
+
+```jsx
+"interact":{"selectable":true,
+  "keys":[{"key":"b","commands":[{"Set":{"addr":"eq/b{n}_listen","value":1}}],"release":[{"Set":{"addr":"eq/b{n}_listen","value":0}}]}],
+  "fine":{"chord":{"command":true},"scale":0.25},
+  "sweep":{"slow_px":2000,"fast_px":200},
+  "opens":"…menu…"}
+```
+
+- `keys[].release`: run when the key comes up again: something heard, shown or
+  switched only while a key is held. Space and Enter hold a momentary button
+  or a footswitch the same way. Both need a host that sends key-ups
+  (`Runtime::set_key_ups(true)`, then `key_up`); on any other they do nothing,
+  so nothing is ever left on.
+- `fine`: the keys of a fine drag, wheel or arrow key and the share of the
+  travel that counts, instead of Shift and a tenth.
+- `sweep` (knobs): px for a full turn when dragged slowly (`slow_px`, up to
+  `slow` px/ms, 0.05) and quickly (`fast_px`, from `fast` px/ms, 1).
+- `opens`: the `Menu` a press opens under the control. Click it and pick a
+  row, or press, drag onto a row and let go; Space or Enter opens it too. The
+  popover it is on stays up meanwhile.
+- `add` (a canvas): `[{"chord":{"option":true},"set":[{"addr":"eq/b{n}_dyn_range","value":-6}]}]`,
+  what else a double-click with those keys held sets on the item it adds.
+- A menu row's `enabled` (a condition): dimmed and not to be picked while it
+  does not hold.
+
 ## Motion (animation)
 
 `motion={[…]}` (or one `motion={{…}}`) animates a node. Each motion writes
