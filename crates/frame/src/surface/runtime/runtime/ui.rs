@@ -118,6 +118,7 @@ pub(crate) struct Ui {
     /// Popovers with a [`Presence`](crate::surface::proto::Presence): what
     /// each last did.
     pub shown: HashMap<NodeId, super::presence::Shown>,
+    pub transitions: HashMap<NodeId, super::ramp::Ramp>,
 }
 
 /// How long a docked popover stays put after it was last touched (ms):
@@ -136,6 +137,7 @@ impl Ui {
         self.marquee = None;
         self.menus.retain(|m| alive(&m.node));
         self.shown.retain(|id, _| alive(id));
+        self.transitions.retain(|id, _| alive(id));
         self.dims.retain(|id, _| alive(id));
         self.peaks.clear();
         self.grab = None;
@@ -240,6 +242,9 @@ impl Runtime {
         if let Some((template, n)) = self.expansion.item_of(id)
             && !self.item_used(template, n)
         {
+            return false;
+        }
+        if self.away_within(id) {
             return false;
         }
         let scene = &self.surface.scene;
@@ -359,7 +364,7 @@ impl Runtime {
 
     /// Whether popover `id` is up.
     fn popover_up(&self, id: NodeId, show: Show, anchor: NodeId) -> bool {
-        if !self.is_live(anchor) {
+        if !self.is_live(anchor) || self.away_within(anchor) {
             return false;
         }
         let dragging = self.captured == Some(anchor);
@@ -498,7 +503,7 @@ impl Runtime {
 
     /// An anchor's box where it is drawn now (a handle's where its values
     /// put it).
-    fn anchor_box(&self, anchor: NodeId) -> Option<Bounds> {
+    pub(super) fn anchor_box(&self, anchor: NodeId) -> Option<Bounds> {
         let b = if self.surface.controls.contains_key(&anchor) {
             self.hit_box(anchor)
         } else {

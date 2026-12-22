@@ -59,6 +59,7 @@ mod drawing;
 mod peaks;
 mod ramp;
 // Vertical ranges over time, and grown by a drag.
+mod transition;
 mod zoom;
 // Shader nodes' live inputs.
 mod shader_inputs;
@@ -188,6 +189,7 @@ pub struct Runtime {
     drawers: Vec<NodeId>,
     /// Popovers with a presence.
     presences: Vec<NodeId>,
+    transitions: Vec<NodeId>,
 }
 
 /// See [`Runtime::ui_mark`].
@@ -233,6 +235,7 @@ impl Runtime {
             .filter(|(_, c)| c.draw.is_some())
             .map(|(id, _)| *id)
             .collect();
+        let transitions = Self::transitions_of(surface.controls.iter());
         let eased = Self::eased_zooms(surface.controls.iter());
         Self {
             eased,
@@ -267,6 +270,7 @@ impl Runtime {
             clock_s: 0.0,
             now: std::sync::atomic::AtomicU64::new(0.0f64.to_bits()),
             presences,
+            transitions,
         }
     }
 
@@ -275,6 +279,7 @@ impl Runtime {
     fn advance_ui(&mut self, t: f64) {
         self.set_now(t);
         self.step_zooms();
+        self.step_transitions();
         self.step_presence();
         self.step_drawing();
         self.step_peaks();
@@ -285,7 +290,11 @@ impl Runtime {
     /// still while nothing plays draws these all the same.
     #[must_use]
     pub fn transitioning(&self) -> bool {
-        self.presence_moving() || self.zooms_moving() || self.drawing_moves() || self.peaks_moving()
+        self.presence_moving()
+            || self.zooms_moving()
+            || self.transitions_moving()
+            || self.drawing_moves()
+            || self.peaks_moving()
     }
 
     /// What the interface shows beyond its values: a host that draws only on

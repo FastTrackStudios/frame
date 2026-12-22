@@ -239,7 +239,39 @@ impl Cx<'_> {
 
     /// The nodes a behaviour names are in the document, and what it adds
     /// items to is a repeat.
+    /// What a transition names is there, and is not itself or inside it.
+    fn transition(&mut self, node: &Node, control: &Control) {
+        let ControlKind::Transition(tr) = &control.kind else {
+            return;
+        };
+        for f in &tr.fade {
+            self.names(node, "fades", NodeId(f.node));
+        }
+        if let Some(into) = tr.into.map(NodeId)
+            && self.names(node, "goes into", into)
+            && self.scene.walk(node.id).contains(&into)
+        {
+            self.push(
+                Severity::Error,
+                "transition-into",
+                node,
+                format!("it goes into {into}, which is itself or inside it"),
+                "name a node outside the part that moves".into(),
+            );
+        }
+        if tr.into.is_none() && tr.fade.is_empty() {
+            self.push(
+                Severity::Warning,
+                "transition-into",
+                node,
+                "a transition that neither goes anywhere nor fades anything".into(),
+                "give it `into`, or `fade`".into(),
+            );
+        }
+    }
+
     fn behaviors(&mut self, node: &Node, control: &Control) {
+        self.transition(node, control);
         for dim in control.peaks.iter().flat_map(|p| &p.dim) {
             self.names(node, "dims", NodeId(dim.node));
         }
@@ -424,7 +456,8 @@ impl Cx<'_> {
             | ControlKind::Repeat { .. }
             | ControlKind::Canvas { .. }
             | ControlKind::Popover { .. }
-            | ControlKind::Menu { .. } => &[],
+            | ControlKind::Menu { .. }
+            | ControlKind::Transition(_) => &[],
         };
         for (any_of, what) in needs {
             if !any_of.iter().any(|r| has(*r)) {

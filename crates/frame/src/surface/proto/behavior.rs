@@ -9,6 +9,7 @@
 //! - [`DrawRule`]: freehand drawing on a [`Canvas`](crate::surface::proto::ControlKind::Canvas),
 //!   handed over as one edit or fitted into items ([`FitRule`]).
 //! - [`PeakRule`]: the peaks of a spectrum under the pointer, to grab.
+//! - [`Transition`]: one part going into another's place, others fading.
 //! - [`CurveRef`]: the other edge of a [`Curve`](crate::surface::proto::ControlKind::Curve)'s
 //!   filled region.
 //!
@@ -311,6 +312,62 @@ impl PeakRule {
             others: one(),
         }
     }
+}
+
+/// A node that fades during a [`Transition`]: from `from` of its opacity at
+/// home to `to` of it on the other side. At 0 it is not there at all: not
+/// drawn, not pressed.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize, Facet)]
+pub struct Fade {
+    pub node: Uuid,
+    #[serde(default = "whole")]
+    #[facet(default = whole())]
+    pub from: f64,
+    #[serde(default)]
+    #[facet(default)]
+    pub to: f64,
+    #[serde(default)]
+    #[facet(default)]
+    pub delay_ms: f64,
+    pub ms: f64,
+}
+
+fn whole() -> f64 {
+    1.0
+}
+
+/// The [`ControlKind::Transition`] of a node: while `when` holds, its
+/// subtree moves into the place of node `into`, scaled to it, and `fade`
+/// fades parts of the page, each on its own time; when it no longer does,
+/// all of it runs backwards. Turned part-way, it goes back from where it is.
+///
+/// Away from home the subtree can't be pressed (what stands in its place
+/// can), and popovers anchored in it are down. The node keeps its place in
+/// the drawing order. Place it absolutely: an auto-layout parent would put
+/// it back.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Facet)]
+pub struct Transition {
+    pub when: Condition,
+    /// Whose place it takes; without one, only the fades run.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[facet(default)]
+    pub into: Option<Uuid>,
+    #[serde(default)]
+    #[facet(default)]
+    pub delay_ms: f64,
+    #[serde(default)]
+    #[facet(default)]
+    pub ms: f64,
+    #[serde(default)]
+    #[facet(default)]
+    pub easing: Easing,
+    /// Fill the other's box; otherwise it keeps its proportions, centred.
+    #[serde(default)]
+    #[facet(default)]
+    pub stretch: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[facet(default)]
+    pub fade: Vec<Fade>,
 }
 
 /// Another curve over the same axes: with one on a

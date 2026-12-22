@@ -380,6 +380,24 @@ whole latest frame. `spectrum.collision` shades where two spectra fight:
 Its series: `overlap` (the quieter spectrum, only where both reach `threshold`
 and are within `margin` dB), `upper` (the louder one there), `amount` (0–1).
 
+### One part going into another's place (`Transition`)
+
+A wrapper whose subtree moves and scales into the box of `into` while `when`
+holds, and back when it does not, with other nodes fading on their own times:
+
+```jsx
+<Frame name="card" x={20} y={20} w={400} h={240} control={{"kind":{"Transition":{"when":{"addr":"ui/mini","at_least":0.5},"into":"…chip…","ms":180,"easing":"ease_out","fade":[{"node":"…chip…","from":0,"to":1,"delay_ms":120,"ms":80},{"node":"…card…","delay_ms":120,"ms":80}]}}}}>
+```
+
+- `delay_ms`, `ms`, `easing`: the move. `stretch`: fill the other's box
+  (otherwise it keeps its proportions, centred in it).
+- `fade`: `from` (1) → `to` (0) of a node's opacity, `ms` long after
+  `delay_ms`. At 0 the node is neither drawn nor pressed. Without `into`, only
+  the fades run: a cross-fade.
+- Turned half-way it goes back from where it is. Away from home the moving
+  part can't be pressed; what stands in its place can. Place the wrapper
+  absolutely, not by an auto layout.
+
 ## Motion (animation)
 
 `motion={[…]}` (or one `motion={{…}}`) animates a node. Each motion writes

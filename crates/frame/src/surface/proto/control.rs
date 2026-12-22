@@ -184,6 +184,11 @@ pub enum ControlKind {
         click_to_edit: bool,
         max_len: u32,
     },
+    /// A part of the page that goes into another part's place while a
+    /// condition holds, others fading meanwhile (see
+    /// [`Transition`](crate::surface::proto::Transition)). It is only a wrapper: the controls inside it work
+    /// as they do anywhere.
+    Transition(crate::surface::proto::Transition),
 }
 
 /// How a plot or curve draws its points.
@@ -468,6 +473,7 @@ impl ControlKind {
             Self::Popover { .. } => "popover",
             Self::Menu { .. } => "menu",
             Self::TextField { .. } => "text-field",
+            Self::Transition(_) => "transition",
         }
     }
 
@@ -482,6 +488,7 @@ impl ControlKind {
                 | Self::Plot { .. }
                 | Self::Curve { .. }
                 | Self::Repeat { .. }
+                | Self::Transition(_)
         )
     }
 
@@ -490,7 +497,11 @@ impl ControlKind {
     pub const fn is_container(&self) -> bool {
         matches!(
             self,
-            Self::Repeat { .. } | Self::Canvas { .. } | Self::Popover { .. } | Self::Menu { .. }
+            Self::Repeat { .. }
+                | Self::Canvas { .. }
+                | Self::Popover { .. }
+                | Self::Menu { .. }
+                | Self::Transition(_)
         )
     }
 }
@@ -1053,7 +1064,8 @@ impl Control {
             ControlKind::Repeat { .. }
             | ControlKind::Canvas { .. }
             | ControlKind::Popover { .. }
-            | ControlKind::Menu { .. } => return issues,
+            | ControlKind::Menu { .. }
+            | ControlKind::Transition(_) => return issues,
             ControlKind::TextField { .. } => {
                 match self.binding.as_ref().map(|b| &b.source) {
                     Some(Source::Param { addr }) => match catalog.param(addr) {

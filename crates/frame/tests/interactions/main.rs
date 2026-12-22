@@ -7,4 +7,5 @@ mod draw;
 mod feeds;
 mod peaks;
 mod popover;
+mod transition;
 mod zoom;

@@ -183,6 +183,7 @@ impl Gesture {
             | ControlKind::Canvas { .. }
             | ControlKind::Popover { .. }
             | ControlKind::Menu { .. }
+            | ControlKind::Transition(_)
             | ControlKind::TextField { .. } => Vec::new(),
         }
     }
