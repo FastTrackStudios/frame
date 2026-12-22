@@ -20,8 +20,7 @@ This is the checklist of everything the Dioxus EQ graph does. The Dioxus graph l
 - 🟡 partial (the reason is given)
 - ❌ not done (the reason is given)
 
-Runtime tests are in `features/surface/surface-kit/tests/eq_graph.rs` (EQ) and
-`features/surface/surface-proto/tests/interact.rs` (validation). They drive the runtime the way a
+Runtime tests are in `crates/frame/tests/interactions`. They drive a face written as markup the way a
 user would.
 
 **Screenshots** (headless player: `frame examples/surfaces/10-eq-graph.frame --script <name> --screenshot out.png`):
@@ -48,6 +47,7 @@ user would.
 | Canvas gestures | `ControlKind::Canvas { x, y, add: AddRule }`, `AddZone`, `Assign` | A double-click on empty space adds an item at the click, mapped through the axes and the zoom. The first matching zone sets the rest (a shape inferred from position). The new item is selected and captured, so it drags straight away. A click clears the selection. Right-click opens its menu (`Command::Add` there). |
 | Modifier-aware handles | `Modifiers::option`, `Chord`, `DragRule { chord, mode, when }`, `DragMode::{Free, XOnly, YOnly, Wheel{per_px}}`, `WheelRule { chord, target, step, when }`, `KeyRule` | Chord clicks are deferred to a release without travel. Cmd/Ctrl becomes a chord rather than a reset when a control has rules. |
 | Conditions, zoom, tint, on/off | `Condition`, `Control::{show_if, zoom, tint}`, slots `On` / `Off` / `Tint`, `ButtonMode::Cycle` | `show_if` hides the node and stops hits on it. `Zoom` sets the y range from a choice param. `Tint` is a colour ramp at a handle's x, a curve's `tint` input or a control's position. |
+| Popovers over time | `Control::presence` (`Presence { hold_ms, ease_ms, enter_delay_ms, fade_in_ms, leave_delay_ms, fade_out_ms, easing }`) | A popover stays put while one of its own controls is dragged and for a while after it was touched, then eases to its anchor. It fades in and out, waits before it comes or goes, and can be caught on its way out. `Runtime::{transitioning, popover_opacity, pointer_left, ui_mark}` tell a host when to draw. |
 | Curves | `eq.response` | Adds 10 shapes (Tilt Shelf, Flat Tilt, All Pass), `b{n}_used`, `b{n}_slope_index` (the wire's 0‥10 slope), `stems` → `b{n}_stem`, and `b{n}_dyn_range` → `b{n}_dyn` |
 | Lint and library | `design-lint`, `library_proto::Signature` | Templated controls are validated as item 1, and new kinds get their slot rules. Floating controls are skipped for overlap. The signature covers every item of a repeat, plus rule, command and zoom params. |
 | Headless scripts | `frame --script select-handle \| add-on-canvas \| rename-handle \| marquee \| context-handle` | Scripted input goes through the window mapping. The report JSON includes the selection, the open menus and the editing text. |
@@ -148,7 +148,7 @@ user would.
 - ✅ FREQ / GAIN / Q / DYN knobs (`knob.soft_pointer`). Dioxus shows these only when handles are passed; signal gets text readouts.
 - ✅ Knob visibility follows the shape: a cut shows SLOPE instead of Q, and shapes without gain hide GAIN and DYN [frame-general `show_if`].
 - ❌ The dynamics row (Static/Dynamic/Spectral modes, ± range, live value). There are no dynamics modes (see §1).
-- ❌ Pinning the panel's x for 2 s after touching it. Frame's panel follows the band; it stays up while hovered.
+- ✅ Pinning the panel's x while it is used and after [frame-general `presence`: the time is the document's]. A docked panel without a `presence` keeps its fixed 2 s hold.
 - ✅ Readout chip above the band: frequency and gain on one line, Q and shape below. Shapes without gain hide the gain.
 - 🟡 The Dioxus chip reads "N dB/oct" for cuts on its second line; frame's chip shows Q there.
 

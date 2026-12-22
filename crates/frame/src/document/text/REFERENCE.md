@@ -274,6 +274,28 @@ A gradient without a `transform` runs left to right across the node, so this met
   correctly without it (non-GPU renderers skip shaders).
 
 
+## Controls and interactions
+
+`control={{…}}` makes a node do something: its `kind`, its `binding` to an
+engine's catalog, the `slots` it drives, and rules on top. Everything below is
+optional; a control without it behaves as it always has. Times are
+milliseconds, `easing` is one of `linear`, `ease_in`, `ease_out`, `ease_in_out`,
+`cosine`, `step`, ids are node uuids, and `{n}` in an address is the item's
+index inside a `Repeat` (and in a popover or menu with a `context`).
+
+### Popovers over time (`presence`)
+
+```jsx
+<Frame name="Band panel" w=200 h=60 control={{"kind":{"Popover":{"anchor":"…","placement":"DockBottom","gap":0,"show":"Active","context":"…"}},"slots":[],"presence":{"hold_ms":1500,"ease_ms":200,"fade_in_ms":120,"leave_delay_ms":300,"fade_out_ms":200}}}>…</Frame>
+```
+
+- `hold_ms`: while one of its own controls is dragged, and this long after one
+  was last touched, the popover stays where it is (docked: its x), then eases
+  to its anchor over `ease_ms`. Going to another item it moves at once.
+- `enter_delay_ms`, `fade_in_ms`: how it comes.
+- `leave_delay_ms`, `fade_out_ms`: how it goes. Until it is gone the pointer
+  can go onto it and bring it back, for the item it showed.
+
 ## Motion (animation)
 
 `motion={[…]}` (or one `motion={{…}}`) animates a node. Each motion writes

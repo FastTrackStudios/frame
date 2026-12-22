@@ -232,6 +232,8 @@ pub struct Embed {
     live: HashSet<NodeId>,
     /// The record pass needs repainting.
     dirty: bool,
+    /// The last record pass was drawn mid-transition.
+    transitioning: bool,
     /// A button is down (no relayout mid-gesture).
     pressed: bool,
     /// Last frame of each feed, replayed into a rebuilt runtime.
@@ -277,6 +279,7 @@ impl Embed {
             tier: Tier::at(size.0),
             live: HashSet::new(),
             dirty: true,
+            transitioning: false,
             pressed: false,
             frames: HashMap::new(),
             font: Font::default(),
@@ -495,7 +498,8 @@ impl Embed {
     /// Flush coalesced edits (call once a frame while a gesture is live).
     pub fn poll(&mut self, t: f64) -> Vec<EngineCall> {
         let calls = self.runtime.poll(t);
-        if !calls.is_empty() {
+        // A transition draws until it has been drawn at rest.
+        if !calls.is_empty() || self.transitioning || self.runtime.transitioning() {
             self.dirty = true;
         }
         calls
@@ -552,6 +556,7 @@ impl Embed {
             &|id| !live.contains(&id),
         );
         self.dirty = false;
+        self.transitioning = self.runtime.transitioning();
     }
 
     /// The record pass as a [`Recording`] in strip space (replay it under
@@ -639,6 +644,7 @@ impl Embed {
             Pointer::Leave => Pointer::Leave,
         };
         let mut out = Handled::default();
+        let before = self.runtime.ui_mark();
         match event {
             Pointer::Down {
                 button: Button::Right | Button::Middle,
@@ -706,9 +712,10 @@ impl Embed {
                     out.calls = self.runtime.pointer(Input::Cancel { t }, t);
                     self.pressed = false;
                 }
+                self.runtime.pointer_left(t);
             }
         }
-        if !out.calls.is_empty() {
+        if !out.calls.is_empty() || self.runtime.ui_mark() != before {
             out.redraw = true;
             self.dirty = true;
         }

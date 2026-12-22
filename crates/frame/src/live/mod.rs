@@ -181,6 +181,7 @@ pub struct LiveSurface {
     /// Held still, motion still runs until then after a change, so a
     /// needle's spring finishes its move rather than freezing mid-way.
     settle_until: Option<Instant>,
+    drew_transition: bool,
     error: Option<String>,
     /// Fill the element exactly rather than fit it (pictures).
     stretch: bool,
@@ -345,6 +346,7 @@ impl LiveSurface {
             clock_frame: CLOCK_FRAME,
             animate: true,
             settle_until: None,
+            drew_transition: false,
             error: None,
         };
         me.install(Runtime::new(surface, cat))?;
@@ -644,7 +646,7 @@ impl LiveSurface {
     #[must_use]
     pub fn is_moving(&self) -> bool {
         let moving = self.animate || self.settle_until.is_some_and(|at| Instant::now() < at);
-        self.dirty || (moving && (self.time_dependent || self.rt.animating()))
+        self.dirty || self.transitioning() || (moving && (self.time_dependent || self.rt.animating()))
     }
 
     /// Whether the host should render again: something changed (an edit,
@@ -662,7 +664,17 @@ impl LiveSurface {
         let moving = self.animate || self.settle_until.is_some_and(|at| Instant::now() < at);
         // A deferred check still out is read by the next render.
         let checking = self.gpu.as_ref().is_some_and(|g| g.stage.checking());
-        self.dirty || checking || (moving && due && (self.time_dependent || self.rt.animating()))
+        self.dirty
+            || self.transitioning()
+            || checking
+            || (moving && due && (self.time_dependent || self.rt.animating()))
+    }
+
+    /// The interface is moving (a popover fading), or was in the last frame
+    /// drawn: these run at the host's full pace, whether or not the design
+    /// animates.
+    fn transitioning(&self) -> bool {
+        self.drew_transition || self.rt.transitioning()
     }
 
     fn t(&self) -> f64 {
@@ -729,6 +741,7 @@ impl LiveSurface {
         let t = self.t();
         let at = self.view.to_surface(x, y);
         self.cursor = Some(at);
+        let before = self.rt.ui_mark();
         let calls = self.rt.pointer(
             Input::Move {
                 x: at.0,
@@ -738,7 +751,7 @@ impl LiveSurface {
             },
             t,
         );
-        if self.dragging.is_some() || !calls.is_empty() {
+        if self.dragging.is_some() || !calls.is_empty() || self.rt.ui_mark() != before {
             self.dirty = true;
         }
         self.dispatch(calls);
@@ -751,6 +764,15 @@ impl LiveSurface {
         self.dragging = None;
         self.dispatch(calls);
         self.dirty = true;
+    }
+
+    /// The pointer left the element: nothing is hovered any more (a drag
+    /// goes on).
+    pub fn pointer_leave(&mut self) {
+        let t = self.t();
+        let before = self.rt.ui_mark();
+        self.rt.pointer_left(t);
+        self.dirty |= self.rt.ui_mark() != before;
     }
 
     pub fn cancel(&mut self) {
@@ -870,6 +892,7 @@ impl LiveSurface {
         );
         self.time_dependent = false;
         self.dirty = false;
+        self.drew_transition = self.rt.transitioning();
     }
 
     /// Paint the surface's vectors fitted to a `width × height` box placed
@@ -913,6 +936,7 @@ impl LiveSurface {
         );
         self.time_dependent = false;
         self.dirty = false;
+        self.drew_transition = self.rt.transitioning();
     }
 
     /// Render at `width × height` physical px (`scale` physical px per
@@ -1029,6 +1053,7 @@ impl LiveSurface {
         );
         gpu.queue.submit(Some(encoder.finish()));
         self.dirty = false;
+        self.drew_transition = self.rt.transitioning();
         Ok((target.clone(), fresh))
     }
 }

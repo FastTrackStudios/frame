@@ -266,6 +266,14 @@ pub struct Zoom {
 }
 
 impl Zoom {
+    #[must_use]
+    pub fn new(param: impl Into<String>, spans: Vec<f64>) -> Self {
+        Self {
+            param: ParamAddr::new(param),
+            spans,
+        }
+    }
+
     /// The span option `index` picks (the last for an index past the end).
     #[must_use]
     pub fn span(&self, index: f64) -> Option<f64> {

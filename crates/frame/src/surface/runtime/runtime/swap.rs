@@ -59,6 +59,7 @@ impl Runtime {
         }
         next.texts = take(&mut self.texts);
         next.text_measure = self.text_measure.take();
+        next.now = std::sync::atomic::AtomicU64::new(self.now().to_bits());
         next.curves = std::mem::take(&mut self.curves);
         // Selection, focus, an edit in progress: kept for what's still there
         // (instances keep their ids across rebuilds).

@@ -665,23 +665,6 @@ fn wave(shape: Wave, phase: f64, seed: u64) -> f64 {
     }
 }
 
-fn ease(e: Easing, t: f64) -> f64 {
-    let t = t.clamp(0.0, 1.0);
-    match e {
-        Easing::Linear => t,
-        Easing::EaseIn => t * t * t,
-        Easing::EaseOut => 1.0 - (1.0 - t).powi(3),
-        Easing::EaseInOut => {
-            if t < 0.5 {
-                4.0 * t * t * t
-            } else {
-                1.0 - (-2.0 * t + 2.0).powi(3) / 2.0
-            }
-        }
-        Easing::Step => 0.0,
-    }
-}
-
 fn keyframes(times: &[f64], values: &[f64], easing: Easing, looping: bool, x: f64) -> f64 {
     let n = times.len().min(values.len());
     if n == 0 {
@@ -702,7 +685,7 @@ fn keyframes(times: &[f64], values: &[f64], easing: Easing, looping: bool, x: f6
     let k = times[..n].partition_point(|t| *t <= x).max(1);
     let (a, b) = (times[k - 1], times[k]);
     let u = if b > a { (x - a) / (b - a) } else { 1.0 };
-    values[k - 1] + (values[k] - values[k - 1]) * ease(easing, u)
+    values[k - 1] + (values[k] - values[k - 1]) * easing.at(u)
 }
 
 struct Step<'a> {

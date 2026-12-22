@@ -10,6 +10,7 @@ use facet::Facet;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
+use crate::surface::proto::behavior::Presence;
 use crate::surface::proto::curve::Curve;
 use crate::surface::proto::interact::{
     AddRule, ClickAction, Command, Condition, Interact, MenuItem, Placement, Show, Zoom,
@@ -674,6 +675,10 @@ pub struct Control {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     #[facet(default)]
     pub tint: Vec<String>,
+    /// How a popover fades, waits, and holds still while it is used.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[facet(default)]
+    pub presence: Option<Presence>,
 }
 
 /// 0 VU = −18 dBFS: the digital operating level every VU meter is
@@ -755,12 +760,19 @@ impl Control {
             show_if: None,
             zoom: None,
             tint: Vec::new(),
+            presence: None,
         }
     }
 
     #[must_use]
     pub fn interacting(mut self, interact: Interact) -> Self {
         self.interact = Some(interact);
+        self
+    }
+
+    #[must_use]
+    pub fn present(mut self, presence: Presence) -> Self {
+        self.presence = Some(presence);
         self
     }
 
@@ -963,6 +975,7 @@ impl Control {
                 detail: format!("zoom follows `{}`, which is not a choice", z.param),
             });
         }
+        self.check_behaviors(&mut issues);
         let has_commands = self.interact.as_ref().is_some_and(|i| !i.press.is_empty());
         match &self.kind {
             ControlKind::Repeat { .. }

@@ -106,6 +106,9 @@ pub(crate) struct Ui {
     pub pointer_in_popover: Option<NodeId>,
     /// The latest input time (ms).
     pub clock: f64,
+    /// Popovers with a [`Presence`](crate::surface::proto::Presence): what
+    /// each last did.
+    pub shown: HashMap<NodeId, super::presence::Shown>,
 }
 
 /// How long a docked popover stays put after it was last touched (ms):
@@ -123,6 +126,7 @@ impl Ui {
         self.group = None;
         self.marquee = None;
         self.menus.retain(|m| alive(&m.node));
+        self.shown.retain(|id, _| alive(id));
         if self.edit.as_ref().is_some_and(|e| !alive(&e.node)) {
             self.edit = None;
         }
@@ -354,7 +358,17 @@ impl Runtime {
             .is_some_and(|h| h == id || self.floating_root(h) == Some(id));
         match show {
             Show::Always => true,
-            Show::Hovered => dragging || hovered,
+            // One that lingers can be gone onto, and then stays.
+            Show::Hovered => {
+                dragging
+                    || hovered
+                    || (over_me
+                        && self
+                            .surface
+                            .controls
+                            .get(&id)
+                            .is_some_and(|c| c.presence.is_some()))
+            }
             Show::Selected => selected,
             Show::Active => {
                 let item = self.expansion.item_of(anchor);
@@ -385,9 +399,23 @@ impl Runtime {
 
     /// Where a shown popover goes (top-left, surface coordinates): beside
     /// its anchor on its preferred side, flipped if that side runs off its
-    /// stage, clamped inside it. `None` while it is down.
+    /// stage, clamped inside it. `None` while it can't be seen: with a
+    /// [`Presence`](crate::surface::proto::Presence) it lingers and fades
+    /// after its reason to be up is gone, and holds still while it is used.
     #[must_use]
     pub fn popover_origin(&self, id: NodeId) -> Option<(f64, f64)> {
+        let control = self.surface.controls.get(&id)?;
+        let target = self.popover_target(id);
+        match (&control.presence, &control.kind) {
+            (Some(p), ControlKind::Popover { placement, .. }) => {
+                self.presence_origin(id, p, target, *placement)
+            }
+            _ => target,
+        }
+    }
+
+    /// Where a popover's anchor puts it, while it has a reason to be up.
+    pub(super) fn popover_target(&self, id: NodeId) -> Option<(f64, f64)> {
         let control = self.surface.controls.get(&id)?;
         let ControlKind::Popover {
             placement,
@@ -439,6 +467,8 @@ impl Runtime {
             let (x, y) = place(a, (size.width, size.height), *placement, *gap, area);
             // Held where it was while it is being used.
             let x = match self.ui.held.get(&id) {
+                // Its own hold is its presence's.
+                _ if control.presence.is_some() => x,
                 Some(h)
                     if h.2 == self.ui.active
                         && (self.ui.pointer_in_popover == Some(id)
@@ -766,9 +796,10 @@ impl Runtime {
             .ui
             .hover
             .and_then(|h| self.floating_root(h))
-            .is_some_and(|r| self.expansion.contexts.contains_key(&r))
-            || self.ui.pointer.is_some_and(|(x, y)| {
-                self.expansion.contexts.keys().any(|r| {
+            .filter(|r| self.expansion.contexts.contains_key(r))
+            .or_else(|| {
+                let (x, y) = self.ui.pointer?;
+                self.expansion.contexts.keys().copied().find(|r| {
                     self.floating_origin(*r).is_some_and(|(ox, oy)| {
                         self.surface.scene.node(*r).is_some_and(|n| {
                             inside(
@@ -788,11 +819,17 @@ impl Runtime {
         let next = item(self.captured.filter(handle))
             .or_else(|| item(self.ui.hover.filter(handle)))
             .or_else(|| {
-                if over_context || self.ui.edit.is_some() {
+                if over_context.is_some() || self.ui.edit.is_some() {
                     self.ui.active
                 } else {
                     None
                 }
+            })
+            // Gone onto on its way out: it shows the same item again.
+            .or_else(|| {
+                let root = over_context.filter(|r| self.popover_leaving(*r))?;
+                let ctx = self.expansion.contexts.get(&root)?;
+                Some((ctx.repeat, ctx.bound?))
             })
             .or_else(|| item(self.ui.selected.last().copied()))
             .filter(|(t, n)| self.item_used(*t, *n));
@@ -1528,6 +1565,13 @@ impl Runtime {
     /// A right-click at (`x`, `y`): opens the menu of the control there
     /// (selecting it), or of the canvas. Returns whether one opened.
     pub fn context_click(&mut self, x: f64, y: f64, t: f64) -> Vec<EngineCall> {
+        self.advance_ui(t);
+        let calls = self.open_context(x, y, t);
+        self.advance_ui(t);
+        calls
+    }
+
+    fn open_context(&mut self, x: f64, y: f64, t: f64) -> Vec<EngineCall> {
         let mut calls = Vec::new();
         if let Some(e) = &self.ui.edit
             && self.hit(x, y) != Some(e.node)
@@ -1793,6 +1837,13 @@ impl Runtime {
     /// selection (Delete / Backspace remove, Escape clears), else the
     /// focused control. `None` when nothing took it (the host may use it).
     pub fn key(&mut self, key: Key, mods: Modifiers, t: f64) -> Option<Vec<EngineCall>> {
+        self.advance_ui(t);
+        let calls = self.route_key(key, mods, t);
+        self.advance_ui(t);
+        calls
+    }
+
+    fn route_key(&mut self, key: Key, mods: Modifiers, t: f64) -> Option<Vec<EngineCall>> {
         if self.ui.edit.is_some() {
             return Some(self.edit_key(key, mods));
         }

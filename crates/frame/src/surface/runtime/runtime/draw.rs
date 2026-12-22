@@ -193,6 +193,13 @@ impl Runtime {
             } else {
                 self.lift(scene, id);
             }
+            let opacity = self.popover_opacity(id);
+            if opacity < 1.0
+                && let Some(n) = scene.node(id)
+            {
+                let faded = Prop::Opacity(n.opacity * opacity);
+                let _ = scene.transact([set(id, faded)]);
+            }
         }
     }
 
@@ -202,7 +209,19 @@ impl Runtime {
         let Some((x, y)) = self.floating_origin(id) else {
             return;
         };
-        let anchor = self.popover_anchor(id);
+        // On its way out it stays in the layer of the item it showed.
+        let anchor = self.popover_anchor(id).or_else(|| {
+            let ctx = self.expansion.contexts.get(&id)?;
+            let n = ctx.bound?;
+            let template = self.expansion.templates.get(&ctx.repeat)?;
+            let root = *template.instances.get(&n)?;
+            self.surface.scene.walk(root).into_iter().find(|n| {
+                self.surface
+                    .controls
+                    .get(n)
+                    .is_some_and(|c| matches!(c.kind, ControlKind::Handle { .. }))
+            })
+        });
         // The area: the anchor's parent (a handle's plot), and the layer it
         // is drawn in (a repeat instance) — the panel goes in the area's
         // container, before the first child holding a handle.

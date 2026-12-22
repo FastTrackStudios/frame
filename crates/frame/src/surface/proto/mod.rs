@@ -12,6 +12,7 @@
 //!   plugin, the mock engine). Surfaces only ever talk to an engine through
 //!   it — in-process, over a WebSocket, or from an iPad.
 
+pub mod behavior;
 pub mod control;
 pub mod interact;
 pub mod param;
@@ -19,6 +20,7 @@ pub mod param;
 pub use crate::feed::proto::curve;
 pub use crate::feed::proto::{FeedFrame, FeedOptions, FeedRequest, Tap, Trigger, VoiceState};
 
+pub use behavior::*;
 pub use control::*;
 pub use curve::{Curve, CurvePoint};
 pub use interact::*;

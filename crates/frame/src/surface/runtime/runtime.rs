@@ -48,6 +48,8 @@ pub mod ui;
 pub mod text;
 // Drawing the interaction layer: visibility, floating panels, menus.
 mod draw;
+// Popovers over time: fades, delays, holding still while used.
+mod presence;
 // Shader nodes' live inputs.
 mod shader_inputs;
 
@@ -141,6 +143,21 @@ pub struct Runtime {
     /// The host's clock, seconds ([`Self::set_clock`]): animated curves and
     /// shader inputs read it.
     clock_s: f64,
+    /// The latest time told (ms, as bits): what queries between frames
+    /// (hits, placements) are answered for.
+    now: std::sync::atomic::AtomicU64,
+    /// Popovers with a presence.
+    presences: Vec<NodeId>,
+}
+
+/// See [`Runtime::ui_mark`].
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct UiMark {
+    hover: Option<NodeId>,
+    active: Option<(NodeId, u32)>,
+    selected: Option<NodeId>,
+    menus: usize,
+    transitioning: bool,
 }
 
 impl Runtime {
@@ -158,6 +175,12 @@ impl Runtime {
             .map(|(id, c)| (*id, Gesture::new(c.kind.clone())))
             .collect();
         let motion = motion::animator(&surface.scene);
+        let presences = surface
+            .controls
+            .iter()
+            .filter(|(_, c)| c.presence.is_some())
+            .map(|(id, _)| *id)
+            .collect();
         Self {
             surface,
             catalog,
@@ -182,7 +205,51 @@ impl Runtime {
             ui: ui::Ui::default(),
             text_measure: None,
             clock_s: 0.0,
+            now: std::sync::atomic::AtomicU64::new(0.0f64.to_bits()),
+            presences,
         }
+    }
+
+    /// Note the time and what the interface does at it: call before and
+    /// after anything that may change it.
+    fn advance_ui(&mut self, t: f64) {
+        self.set_now(t);
+        self.step_presence();
+    }
+
+    /// Whether the interface itself is moving (a popover fading or easing),
+    /// apart from anything the sound drives: a host that holds its motion
+    /// still while nothing plays draws these all the same.
+    #[must_use]
+    pub fn transitioning(&self) -> bool {
+        self.presence_moving()
+    }
+
+    /// What the interface shows beyond its values: a host that draws only on
+    /// a change compares two of these.
+    #[must_use]
+    pub fn ui_mark(&self) -> UiMark {
+        UiMark {
+            hover: self.ui.hover,
+            active: self.ui.active,
+            selected: self.ui.selected.last().copied(),
+            menus: self.ui.menus.len(),
+            transitioning: self.transitioning(),
+        }
+    }
+
+    /// The pointer left the surface: nothing is hovered any more. (A drag
+    /// goes on: end it with `Up` or `Cancel`.)
+    pub fn pointer_left(&mut self, t: f64) {
+        self.advance_ui(t);
+        if self.captured.is_none() {
+            self.hovered = None;
+            self.ui.hover = None;
+            self.ui.pointer = None;
+            self.ui.pointer_in_popover = None;
+            self.update_active();
+        }
+        self.advance_ui(t);
     }
 
     /// Use `curves` for `Curve` controls (the builtins plus an engine's own).
@@ -290,6 +357,7 @@ impl Runtime {
         for v in values {
             self.values.insert(v.addr, v.value);
         }
+        self.advance_ui(self.now());
     }
 
     pub fn apply_frame(&mut self, frame: StreamFrame, t: f64) {
@@ -924,6 +992,13 @@ impl Runtime {
     /// Feed pointer input at time `t` (ms). A control captures the pointer
     /// from `Down` until `Up`/`Cancel`.
     pub fn pointer(&mut self, input: Input, t: f64) -> Vec<EngineCall> {
+        self.advance_ui(t);
+        let calls = self.route_pointer(input, t);
+        self.advance_ui(t);
+        calls
+    }
+
+    fn route_pointer(&mut self, input: Input, t: f64) -> Vec<EngineCall> {
         // Hover drives `hover` motion sources.
         if let Input::Move { x, y, .. } | Input::Down { x, y, .. } = input {
             self.hovered = self.hit(x, y);
@@ -954,6 +1029,9 @@ impl Runtime {
         let Some(control) = self.surface.controls.get(&id).cloned() else {
             return Vec::new();
         };
+        if matches!(input, Input::Wheel { .. } | Input::Key { .. }) {
+            self.touch_popover(id, t);
+        }
         let position = self.position(id, &control);
         let bounds = self.boxes.get(&id).copied().unwrap_or_default();
         // Gestures work in the control's own (box) space: a fader in a
@@ -1000,6 +1078,7 @@ impl Runtime {
 
     /// Advance time: flush coalesced edits, fire footswitch holds.
     pub fn poll(&mut self, t: f64) -> Vec<EngineCall> {
+        self.advance_ui(t);
         let mut calls: Vec<EngineCall> = self
             .coalescer
             .poll(t)
@@ -1409,6 +1488,7 @@ impl Runtime {
     /// slots driven by its current state.
     #[must_use]
     pub fn frame(&self, t: f64) -> Scene {
+        self.set_now(t);
         let mut scene = self.surface.scene.clone();
         for (id, control) in &self.surface.controls {
             // Nothing to drive in an unused item or a closed popover.
@@ -1436,6 +1516,7 @@ impl Runtime {
             || self.motion_animating()
             || self.ui.edit.is_some()
             || self.reads_clock()
+            || self.transitioning()
     }
 
     /// Controls whose parameter is a choice/toggle (for selector hit-mapping).
