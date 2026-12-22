@@ -7,7 +7,6 @@ use crate::common::*;
 const CARD: uuid::Uuid = id(40);
 const CHIP: uuid::Uuid = id(41);
 const KNOB: uuid::Uuid = id(42);
-const BUTTON: uuid::Uuid = id(43);
 const SIDE: uuid::Uuid = id(44);
 const TIP: uuid::Uuid = id(45);
 

@@ -466,7 +466,7 @@ impl Control {
             if self.slots_of(SlotRole::PeakMarker).next().is_none() {
                 wrong("`peaks` has no PeakMarker slot to show one".into());
             }
-            if !(p.max > p.min) {
+            if p.max.partial_cmp(&p.min) != Some(std::cmp::Ordering::Greater) {
                 wrong("`peaks` needs a `max` above its `min`".into());
             }
             for (name, v) in [

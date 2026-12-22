@@ -31,8 +31,8 @@ use std::collections::{BTreeMap, HashMap};
 use crate::document::proto::{Color, Node, NodeId, PaintKind, Scene};
 use crate::render::LayoutBox;
 use crate::surface::proto::{
-    BUILTIN_CURVES, BUILTIN_FITS, Catalog, Control, ControlKind, CurveInput, MidiMessage, SlotRole,
-    Source,
+    BUILTIN_CURVES, BUILTIN_FITS, Catalog, Chord, Control, ControlKind, CurveInput, MidiMessage,
+    SlotRole, Source,
 };
 use facet::Facet;
 use serde::{Deserialize, Serialize};
@@ -270,8 +270,66 @@ impl Cx<'_> {
         }
     }
 
+    /// The menu it opens is one, and the feel of its drag can be felt.
+    fn hands(&mut self, node: &Node, control: &Control) {
+        let Some(i) = &control.interact else {
+            return;
+        };
+        if let Some(menu) = i.opens.map(NodeId)
+            && self.names(node, "opens", menu)
+            && !self
+                .scene
+                .node(menu)
+                .and_then(|n| n.control.as_ref())
+                .is_some_and(|c| matches!(c.kind, ControlKind::Menu { .. }))
+        {
+            self.push(
+                Severity::Error,
+                "behavior-node",
+                node,
+                format!("it opens {menu}, which is not a menu"),
+                "name the node whose control is the `Menu`".into(),
+            );
+        }
+        let mut wrong = |message: &str, fix: &str| {
+            self.push(
+                Severity::Error,
+                "drag-feel",
+                node,
+                message.into(),
+                fix.into(),
+            );
+        };
+        if i.fine
+            .is_some_and(|f| f.chord == Chord::NONE || f.scale <= 0.0)
+        {
+            wrong(
+                "its fine drag has no keys, or no travel",
+                "give `fine` a chord and a scale above 0",
+            );
+        }
+        if i.sweep.is_some_and(|s| {
+            s.slow_px <= 0.0 || s.fast_px <= 0.0 || s.slow < 0.0 || s.fast <= s.slow
+        }) {
+            wrong(
+                "its sweep has a distance of 0, or a fast speed below its slow one",
+                "give `sweep` distances above 0 and `fast` above `slow`",
+            );
+        }
+        if i.sweep.is_some() && !matches!(control.kind, ControlKind::Knob { .. }) {
+            wrong("only a knob has a sweep", "remove `sweep`");
+        }
+        if !i.add.is_empty() && !matches!(control.kind, ControlKind::Canvas { add: Some(_), .. }) {
+            wrong(
+                "it has variants of an add, and adds nothing",
+                "put `add` in the `interact` of a canvas with an add rule",
+            );
+        }
+    }
+
     fn behaviors(&mut self, node: &Node, control: &Control) {
         self.transition(node, control);
+        self.hands(node, control);
         for dim in control.peaks.iter().flat_map(|p| &p.dim) {
             self.names(node, "dims", NodeId(dim.node));
         }

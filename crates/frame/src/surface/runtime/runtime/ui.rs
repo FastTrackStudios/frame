@@ -1199,6 +1199,8 @@ impl Runtime {
     ) -> Vec<EngineCall> {
         let mut calls = Vec::new();
         self.ui.pointer = Some((x, y));
+        // A host may not say when the button that opened a menu came up.
+        self.ui.menu_press = None;
         if !self.ui.menus.is_empty() {
             match self.menu_at(x, y) {
                 Some((depth, row)) => {

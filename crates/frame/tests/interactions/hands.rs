@@ -364,6 +364,25 @@ fn a_menu_opens_upwards_where_there_is_no_room() {
     near(y, 200.0, 1e-9);
 }
 
+#[test]
+fn lint_finds_a_menu_that_is_not_one_and_a_drag_without_travel() {
+    let markup = small(None, 20.0);
+    let not_a_menu = markup.replace(
+        &format!("\"opens\":\"{MENU}\""),
+        &format!("\"opens\":\"{DROP}\""),
+    );
+    assert_ne!(markup, not_a_menu);
+    assert_eq!(errors(&not_a_menu, &small_catalog()).len(), 1);
+    let stuck = Sweep {
+        slow_px: 0.0,
+        fast_px: 200.0,
+        slow: 0.05,
+        fast: 1.0,
+    };
+    let found = errors(&small(Some(stuck), 20.0), &small_catalog());
+    assert_eq!(found.len(), 1, "{found:?}");
+}
+
 /// An embedded strip: the host's own words for the same things.
 #[cfg(feature = "embed")]
 mod embedded {
