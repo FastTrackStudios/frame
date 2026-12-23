@@ -62,6 +62,7 @@ pub mod text;
 // Drawing the interaction layer: visibility, floating panels, menus.
 mod draw;
 mod fill;
+mod held;
 mod index;
 mod linked;
 pub mod shown;
@@ -204,6 +205,8 @@ pub struct Runtime {
     now: std::sync::atomic::AtomicU64,
     /// Ranges that ease ([`crate::surface::proto::Zoom::ease_ms`]), and where each is.
     eased: Vec<crate::surface::proto::Zoom>,
+    /// What controls hold on to of their feeds.
+    held: HashMap<NodeId, held::Held>,
     spans: HashMap<ParamAddr, zoom::Span>,
     /// Canvases whose spectrum's peaks can be grabbed.
     peakers: Vec<NodeId>,
@@ -253,6 +256,7 @@ impl Runtime {
         let motion = motion::animator(&surface.scene);
         let mut made = Self {
             eased: Vec::new(),
+            held: HashMap::new(),
             spans: HashMap::new(),
             index: index::Index::default(),
             tree_changes: 0,
@@ -505,6 +509,7 @@ impl Runtime {
                 }
             }
         }
+        self.hold_frame(&frame, t);
         // History plots keep their own ring: a reading (a level, a gain
         // reduction) is pushed; a series (a `History` feed) is the history
         // the engine kept, taken as is.
@@ -1222,11 +1227,12 @@ impl Runtime {
                 0.0
             };
         let level = m.map_or(sense.rest_db(), |m| m.level_db(t)) + offset;
-        let peak = m.map(|m| m.peak_hold_db(t) + offset);
+        let held = self.held_value(id, control, t).map(|v| v + offset);
+        let peak = held.or_else(|| m.map(|m| m.peak_hold_db(t) + offset));
         let fmt = control.format.clone().unwrap_or_default();
         // A bar reads its held peak; a needle its level. Before data the
         // text stays as authored (a placeholder).
-        let shown = if matches!(control.kind, ControlKind::Meter { .. }) {
+        let shown = if held.is_some() || matches!(control.kind, ControlKind::Meter { .. }) {
             peak
         } else {
             m.map(|_| level)
@@ -1661,6 +1667,7 @@ impl Runtime {
                     ) => self.stream_value(sid, Some(*c)),
                     _ => None,
                 };
+                let latest = self.held_value(id, control, t).or(latest);
                 let fmt = control.format.clone().unwrap_or_default();
                 return ControlState {
                     trace,
@@ -1753,12 +1760,14 @@ impl Runtime {
                     StreamKind::Scalar { range } => Some(range.clone()),
                     _ => None,
                 });
+                let held = self.held_value(id, control, t);
                 ControlState {
                     position: match (&range, v) {
                         (Some(r), Some(v)) => r.to_normalized(v),
                         _ => 0.0,
                     },
-                    value_text: v.map(|v| match (range, &control.format) {
+                    peak: range.as_ref().zip(held).map(|(r, v)| r.to_normalized(v)),
+                    value_text: held.or(v).map(|v| match (range, &control.format) {
                         (Some(r), Some(f)) => r.format_as(v, f),
                         (Some(r), None) => r.format(v),
                         (None, Some(f)) => crate::surface::proto::Range::linear(
@@ -1818,6 +1827,7 @@ impl Runtime {
             || !self.owed.is_empty()
             || !self.meters.is_empty()
             || !self.histories.is_empty()
+            || self.held_falling()
             || self.motion_animating()
             || self.ui.edit.is_some()
             || self.reads_clock()

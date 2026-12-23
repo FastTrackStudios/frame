@@ -1106,14 +1106,9 @@ impl Runtime {
                     calls.extend(self.remove_items(&items, t));
                 }
                 Command::Edit { node } => {
-                    let id = match item {
-                        Some((_, n)) if self.expansion.template_nodes.contains(&NodeId(*node)) => {
-                            instance_id(NodeId(*node), n)
-                        }
-                        _ => NodeId(*node),
-                    };
-                    self.begin_edit(id, true);
+                    self.begin_edit(self.named(*node, item), true);
                 }
+                Command::Restart { node } => self.restart(self.named(*node, item)),
                 Command::Add => {
                     if let Some((canvas, u, v)) = self.ui.menus.first().and_then(|m| m.point) {
                         calls.extend(self.add_at(canvas, u, v, t).0);
@@ -1122,6 +1117,16 @@ impl Runtime {
             }
         }
         calls
+    }
+
+    /// The node a command names: in a template, `item`'s own.
+    fn named(&self, node: Uuid, item: Option<(NodeId, u32)>) -> NodeId {
+        match item {
+            Some((_, n)) if self.expansion.template_nodes.contains(&NodeId(node)) => {
+                instance_id(NodeId(node), n)
+            }
+            _ => NodeId(node),
+        }
     }
 
     /// Remove items: clear their `used` flags, and set what their `uses` says.

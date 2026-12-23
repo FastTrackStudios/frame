@@ -10,7 +10,7 @@ use facet::Facet;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
-use crate::surface::proto::behavior::{CurveRef, DrawRule, PeakRule, Presence, Uses};
+use crate::surface::proto::behavior::{CurveRef, DrawRule, Hold, PeakRule, Presence, Uses};
 use crate::surface::proto::curve::Curve;
 use crate::surface::proto::interact::{
     AddRule, ClickAction, Command, Condition, Interact, MenuItem, Placement, Show, Window, Zoom,
@@ -780,6 +780,10 @@ pub struct Control {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[facet(default)]
     pub arc_from: Option<f64>,
+    /// It shows the furthest reading of its feed, held.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[facet(default)]
+    pub hold: Option<Hold>,
     /// The part of its horizontal axis that is shown (canvases, curves,
     /// plots, handles).
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -878,6 +882,7 @@ impl Control {
             samples: None,
             to_edges: false,
             arc_from: None,
+            hold: None,
             window: None,
             uses: None,
         }
@@ -1036,6 +1041,23 @@ impl Control {
             out.extend(u.make.iter().chain(&u.clear).map(|a| &a.addr));
         }
         out
+    }
+
+    /// Every command it can run by itself or from its rows.
+    pub fn commands(&self) -> impl Iterator<Item = &Command> {
+        let hands = self.interact.iter().flat_map(|i| {
+            let clicks = i.click.iter().filter_map(|r| match &r.action {
+                ClickAction::Run { commands } => Some(commands),
+                _ => None,
+            });
+            let keys = i.keys.iter().flat_map(|k| [&k.commands, &k.release]);
+            clicks.chain(keys).chain([&i.double_click, &i.press])
+        });
+        let rows = match &self.kind {
+            ControlKind::Menu { items, .. } => items.as_slice(),
+            _ => &[],
+        };
+        hands.chain(rows.iter().map(|r| &r.commands)).flatten()
     }
 
     /// The param whose value a [`Link`](crate::surface::proto::Link) follows: a handle's height (without

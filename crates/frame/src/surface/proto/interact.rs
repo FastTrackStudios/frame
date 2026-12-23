@@ -290,6 +290,10 @@ pub enum Command {
     Add,
     /// Step a choice to its previous option, wrapping.
     CycleBack { addr: ParamAddr },
+    /// Let go of what the control `node` holds
+    /// ([`Control::hold`](crate::surface::proto::Control)): it starts again
+    /// from the next reading.
+    Restart { node: Uuid },
 }
 
 /// A test of a param's value in engineering units (option index, 0/1, the

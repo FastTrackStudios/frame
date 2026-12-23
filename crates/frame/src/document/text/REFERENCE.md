@@ -497,6 +497,22 @@ of `when` holds.
 - `clear`: set when one is removed. Lint warns where that leaves it there.
 - With a `used` as well, either will do; adding and removing switch it too.
 
+### A reading that is held (`hold`)
+
+A meter, a gauge, a readout or a plot on a feed that shows the furthest reading
+there has been: in its `Value` text and at its `PeakHold` slot. Its bar or
+needle goes on as it is.
+
+```jsx
+"binding":{…stream…},"hold":{"hold_ms":2000,"fall":12,"lowest":false}
+```
+
+- `hold_ms`: how long it stays; `fall`: how much it then falls in a second, in
+  the feed's units, down to what is read. `fall` 0: it stays until let go.
+- `lowest`: the lowest reading (a gain reduction below 0).
+- `{"Restart":{"node":"…"}}`, a command, lets go of what that control holds: put
+  it in the `press` of the readout itself to clear it with a click.
+
 ### Small things controls take
 
 - A `Handle` axis's `scale`: `[{"when":{"addr":"eq/b{n}_shape","any_of":[1,2]},"by":0.5}]`,

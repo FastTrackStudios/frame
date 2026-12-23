@@ -67,6 +67,26 @@ impl Uses {
     }
 }
 
+/// A control on a feed that holds on to the furthest reading: its `Value`
+/// text and `PeakHold` marker show that one, whatever its bar or needle does.
+/// [`Command::Restart`](super::Command::Restart) lets go of it.
+#[derive(Debug, Clone, Copy, PartialEq, Default, Serialize, Deserialize, Facet)]
+pub struct Hold {
+    /// How long (ms) it stays before it falls.
+    #[serde(default)]
+    #[facet(default)]
+    pub hold_ms: f64,
+    /// How much it falls in a second, in the feed's units (dB), down to what
+    /// is read then. 0: it stays until it is let go.
+    #[serde(default)]
+    #[facet(default)]
+    pub fall: f64,
+    /// The lowest reading, not the highest (a gain reduction below 0).
+    #[serde(default)]
+    #[facet(default)]
+    pub lowest: bool,
+}
+
 /// How a popover comes, goes and follows its anchor. Without one it is up or
 /// down at once.
 ///
@@ -527,6 +547,20 @@ impl Control {
             wrong("`tint_shades` shades nothing: it has no `Tint` slot".into());
         } else if self.tint_shades && self.tint.is_empty() {
             wrong("`tint_shades` needs a `tint` to shade with".into());
+        }
+        if let Some(h) = &self.hold {
+            let fed = matches!(
+                self.binding.as_ref().map(|b| &b.source),
+                Some(super::Source::Stream { .. })
+            );
+            if !fed {
+                wrong("`hold` holds a feed's reading: bind the control to a stream".into());
+            }
+            for (name, v) in [("hold_ms", h.hold_ms), ("fall", h.fall)] {
+                if !(v.is_finite() && v >= 0.0) {
+                    wrong(format!("hold `{name}` is {v}"));
+                }
+            }
         }
         if let Some(w) = &self.window {
             let axis = match &self.kind {

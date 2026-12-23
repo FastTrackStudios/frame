@@ -31,7 +31,7 @@ use std::collections::{BTreeMap, HashMap};
 use crate::document::proto::{Color, Node, NodeId, PaintKind, Scene};
 use crate::render::LayoutBox;
 use crate::surface::proto::{
-    BUILTIN_CURVES, BUILTIN_FITS, Catalog, Chord, Control, ControlKind, CurveInput, MidiMessage,
+    BUILTIN_CURVES, BUILTIN_FITS, Catalog, Chord, Command, Control, ControlKind, CurveInput, MidiMessage,
     SlotRole, Source,
 };
 use facet::Facet;
@@ -356,10 +356,33 @@ impl Cx<'_> {
         }
     }
 
+    /// `Restart` names a control that holds something.
+    fn restarts(&mut self, node: &Node, control: &Control) {
+        for named in control.commands().filter_map(|c| match c {
+            Command::Restart { node } => Some(NodeId(*node)),
+            _ => None,
+        }) {
+            let held = |s: &Self| {
+                let at = s.scene.node(named).and_then(|n| n.control.as_ref());
+                at.is_some_and(|c| c.hold.is_some())
+            };
+            if self.names(node, "restarts", named) && !held(self) {
+                self.push(
+                    Severity::Error,
+                    "behavior-node",
+                    node,
+                    format!("it restarts {named}, which holds nothing"),
+                    "name the control that has a `hold`".into(),
+                );
+            }
+        }
+    }
+
     fn behaviors(&mut self, node: &Node, control: &Control) {
         self.uses(node, control);
         self.transition(node, control);
         self.hands(node, control);
+        self.restarts(node, control);
         if let ControlKind::Handle { x_map, y_map, .. } = &control.kind
             && x_map.scale.iter().chain(&y_map.scale).any(|s| s.by == 0.0)
         {
