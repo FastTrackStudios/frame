@@ -511,6 +511,9 @@ of `when` holds.
   canvas's dB by a choice param, instead of `min` and `max`.
 - `{"CycleBack":{"addr":"…"}}`: a choice's previous option.
 - `{n}` works in the motions of a `Repeat`'s nodes.
+- A press finds a control where it is drawn: on a panel that a motion moves,
+  turns or scales, on a handle, and a handle in a popover. One that is dragged
+  stays where it was pressed, whatever it moves.
 - What is out of sight costs next to nothing: put rarely seen parts in a
   `Repeat` with `used`, a popover, or under a `show_if`. An item is made when it
   is first shown.

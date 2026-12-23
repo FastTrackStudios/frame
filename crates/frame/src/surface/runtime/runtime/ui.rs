@@ -117,6 +117,9 @@ pub(crate) struct Ui {
     pub marquee: Option<Marquee>,
     /// Unit points of every handle a group drag moves, at its start.
     pub group: Option<GroupDrag>,
+    /// Where the control in the hand was when it was pressed (`None`: where
+    /// it is laid out).
+    pub pressed_at: Option<(NodeId, Option<crate::document::proto::Transform>)>,
     /// Params that go along with the drag.
     pub linked: Vec<super::linked::Linked>,
     /// A handle dragged out of its area (let go there, its item goes).
@@ -743,6 +746,10 @@ impl Runtime {
             .collect();
         pops.reverse();
         roots.extend(pops);
+        if roots.is_empty() {
+            return None;
+        }
+        let moved = self.moved_now();
         for root in roots {
             let (dx, dy) = self.displacement(root);
             let hit = self.topmost(root, true, &|id, c| {
@@ -756,17 +763,16 @@ impl Runtime {
                             ..
                         }
                     ))
-                    && self.box_of(id).is_some_and(|b| {
-                        inside(
-                            &Bounds {
-                                x: b.x + dx,
-                                y: b.y + dy,
-                                ..b
-                            },
-                            x,
-                            y,
-                        )
-                    })
+                    && self
+                        .hit_box_of(id, c)
+                        .or_else(|| self.box_of(id))
+                        .is_some_and(|b| {
+                            let (x, y) = (x - dx, y - dy);
+                            let at = self
+                                .place_now(id, &moved)
+                                .map_or((x, y), |t| super::apply(&t, x, y));
+                            inside(&b, at.0, at.1)
+                        })
                     && self.hittable(id, c)
             });
             if hit.is_some() {
@@ -1306,6 +1312,10 @@ impl Runtime {
             calls.extend(self.commit_edit());
         }
         self.captured = hit;
+        self.ui.pressed_at = None;
+        if let Some(h) = hit {
+            self.hold_place(h);
+        }
         self.ui.press = Some(Press {
             x,
             y,

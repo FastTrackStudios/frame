@@ -729,6 +729,24 @@ impl Animator {
     }
 
     /// [`Self::apply`], noting which nodes it wrote to.
+    /// Where the nodes that move are now: into `out`, on from the transforms
+    /// already there.
+    pub(crate) fn placed(&self, scene: &Scene, out: &mut HashMap<NodeId, Transform>) {
+        for (id, progs) in &self.by_node {
+            let Some(node) = scene.node(*id) else {
+                continue;
+            };
+            for &i in progs {
+                let m = &self.progs[i].motion;
+                let Some(v) = self.outputs[i].filter(|_| m.target.places()) else {
+                    continue;
+                };
+                let t = out.entry(*id).or_insert(node.transform);
+                place(t, node.size, m, v);
+            }
+        }
+    }
+
     pub(crate) fn apply_to(&mut self, scene: &mut Scene, touched: &mut Vec<NodeId>) {
         // Go through whichever is fewer: what is drawn, or what moves.
         let ids: Vec<NodeId> = if scene.nodes.len() < self.by_node.len() {
@@ -1098,6 +1116,34 @@ fn recolor(paints: &mut Vec<Paint>, color: crate::document::proto::Color) {
     }
 }
 
+/// Move, turn or scale a node of `size` by what motion `m` came to.
+fn place(t: &mut Transform, size: crate::document::proto::Size, m: &Motion, v: f64) {
+    let pivot = m.pivot.unwrap_or_default();
+    let p = (pivot.x * size.width, pivot.y * size.height);
+    let factor = if m.lag { 1.0 + v } else { v };
+    let linear = match &m.target {
+        Target::X => {
+            t.tx += v;
+            return;
+        }
+        Target::Y => {
+            t.ty += v;
+            return;
+        }
+        Target::Rotate => {
+            let (s, c) = v.to_radians().sin_cos();
+            (c, -s, s, c)
+        }
+        Target::Scale => (factor, 0.0, 0.0, factor),
+        Target::StretchX => (factor, 0.0, 0.0, 1.0),
+        Target::StretchY => (1.0, 0.0, 0.0, factor),
+        Target::SkewX => (1.0, v.to_radians().tan(), 0.0, 1.0),
+        Target::SkewY => (1.0, 0.0, v.to_radians().tan(), 1.0),
+        _ => return,
+    };
+    *t = about(t, linear, p);
+}
+
 #[allow(clippy::too_many_arguments)]
 fn apply_target(
     node: &mut Node,
@@ -1109,26 +1155,16 @@ fn apply_target(
     cache: &mut ShapeCache,
     names: &[(String, C)],
 ) {
-    let pivot = m.pivot.unwrap_or_default();
-    let p = (pivot.x * node.size.width, pivot.y * node.size.height);
-    let factor = if m.lag { 1.0 + v } else { v };
     match &m.target {
         Target::None => {}
-        Target::X => node.transform.tx += v,
-        Target::Y => node.transform.ty += v,
-        Target::Rotate => {
-            let (s, c) = v.to_radians().sin_cos();
-            node.transform = about(&node.transform, (c, -s, s, c), p);
-        }
-        Target::Scale => node.transform = about(&node.transform, (factor, 0.0, 0.0, factor), p),
-        Target::StretchX => node.transform = about(&node.transform, (factor, 0.0, 0.0, 1.0), p),
-        Target::StretchY => node.transform = about(&node.transform, (1.0, 0.0, 0.0, factor), p),
-        Target::SkewX => {
-            node.transform = about(&node.transform, (1.0, v.to_radians().tan(), 0.0, 1.0), p)
-        }
-        Target::SkewY => {
-            node.transform = about(&node.transform, (1.0, 0.0, v.to_radians().tan(), 1.0), p)
-        }
+        Target::X
+        | Target::Y
+        | Target::Rotate
+        | Target::Scale
+        | Target::StretchX
+        | Target::StretchY
+        | Target::SkewX
+        | Target::SkewY => place(&mut node.transform, node.size, m, v),
         Target::Opacity => {
             node.opacity = (if m.lag { node.opacity + v } else { v }).clamp(0.0, 1.0)
         }

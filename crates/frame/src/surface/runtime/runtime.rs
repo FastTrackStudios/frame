@@ -71,6 +71,7 @@ mod presence;
 mod drawing;
 // Spectrum peaks to grab.
 mod peaks;
+mod placed;
 mod ramp;
 // Vertical ranges over time, and grown by a drag.
 mod transition;
@@ -435,11 +436,6 @@ impl Runtime {
                 self.to_box.insert(id, inv);
             }
         }
-    }
-
-    /// A screen point in `id`'s box space.
-    fn local(&self, id: NodeId, x: f64, y: f64) -> (f64, f64) {
-        self.to_box.get(&id).map_or((x, y), |t| apply(t, x, y))
     }
 
     // ── engine → surface ──────────────────────────────────────────────────
@@ -1076,7 +1072,7 @@ impl Runtime {
         self.hit_box_of(id, self.surface.controls.get(&id)?)
     }
 
-    fn hit_box_of(&self, id: NodeId, control: &Control) -> Option<Bounds> {
+    pub(super) fn hit_box_of(&self, id: NodeId, control: &Control) -> Option<Bounds> {
         let b = *self.boxes.get(&id)?;
         let Some(uv) = self.handle_uv(control) else {
             return Some(b);
@@ -1254,8 +1250,9 @@ impl Runtime {
             return Some(id);
         }
         let root = self.surface.scene.root;
+        let moved = self.moved_now();
         let under = |id: NodeId, c: &Control| {
-            let (x, y) = self.local(id, x, y);
+            let (x, y) = self.local_among(id, x, y, &moved);
             c.kind.is_input()
                 && self.hit_box_of(id, c).is_some_and(|b| {
                     x >= b.x && y >= b.y && x <= b.x + b.width && y <= b.y + b.height
@@ -1264,7 +1261,8 @@ impl Runtime {
         };
         // Handles are drawn over a docked panel, and hit first.
         self.topmost(root, false, &|id, c| {
-            matches!(c.kind, ControlKind::Handle { .. }) && under(id, c)
+            (matches!(c.kind, ControlKind::Handle { .. }) || self.index.carried.contains(&id))
+                && under(id, c)
         })
         .or_else(|| self.hit_floating_where(x, y, true))
         .or_else(|| self.topmost(root, false, &under))

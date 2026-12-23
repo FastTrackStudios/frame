@@ -7,6 +7,7 @@ mod draw;
 mod ends;
 mod feeds;
 mod hands;
+mod hits;
 mod items;
 mod links;
 mod menus;
