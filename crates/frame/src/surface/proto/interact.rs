@@ -158,6 +158,63 @@ pub struct Link {
     pub when: Option<Condition>,
 }
 
+/// In the addresses of a [`TakeRule`]: the index of the item it takes.
+pub const ITEM_INDEX: &str = "{item}";
+
+/// In the addresses of a [`TakeRule`]: the value that is carried.
+pub const CARRIED: &str = "{carried}";
+
+/// What a drag from this control brings to a control that
+/// [takes](TakeRule) it: a source pulled onto what it is to move. Pressed and
+/// let go without a drag, the control is clicked as ever.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Facet)]
+pub struct Carry {
+    /// What kind of thing it is; only a rule of the same kind takes it.
+    pub kind: String,
+    /// The number it stands for: `"3"`, or `"{n}"` for the item's own.
+    pub value: String,
+}
+
+impl Carry {
+    #[must_use]
+    pub fn number(&self) -> Option<f64> {
+        self.value.parse().ok().filter(|v: &f64| v.is_finite())
+    }
+}
+
+/// One value a [`TakeRule`] sets.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Facet)]
+pub struct Give {
+    /// `{item}` in it is the index of the item taken, `{carried}` the value
+    /// that was carried, `{n}` this control's own item.
+    pub addr: ParamAddr,
+    /// In engineering units; without it, the value that was carried.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[facet(default)]
+    pub value: Option<f64>,
+}
+
+/// What happens when something carried is let go over this control.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Facet)]
+pub struct TakeRule {
+    pub kind: String,
+    /// The [`Repeat`](crate::surface::proto::ControlKind::Repeat) whose next
+    /// free item becomes the connection. An item in use that has all of `set`
+    /// already is that connection: nothing is added.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[facet(default)]
+    pub repeat: Option<Uuid>,
+    /// What makes the connection: which source, which target.
+    pub set: Vec<Give>,
+    /// What else a new one starts with.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[facet(default)]
+    pub then: Vec<Give>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[facet(default)]
+    pub when: Option<Condition>,
+}
+
 /// The wheel over a handle, with `chord` held (and `when` true), turns
 /// `target` by `step` position units a notch (a stepped param moves a whole
 /// detent). The first matching rule wins; none = the handle's own `wheel`.
@@ -513,6 +570,12 @@ pub struct Interact {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     #[facet(default)]
     pub links: Vec<Link>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[facet(default)]
+    pub carries: Option<Carry>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[facet(default)]
+    pub takes: Vec<TakeRule>,
 }
 
 impl Interact {

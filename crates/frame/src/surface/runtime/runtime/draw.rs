@@ -52,6 +52,10 @@ impl Runtime {
             edit: self.edit_view(id),
             ..Interaction::default()
         };
+        if self.ui.carry.is_some() {
+            i.takes = self.takes(control).is_some();
+            i.takes_over = self.ui.carry.is_some_and(|c| c.over == Some(id));
+        }
         if !control.tint.is_empty() {
             // A handle's tint follows its x; a curve's its `tint` input
             // across its x axis; anything else its position.
@@ -141,6 +145,10 @@ impl Runtime {
         {
             ops.push(set(id, Prop::Opacity(n.opacity * 0.35)));
         }
+        ops.extend(self.carry_line().into_iter().flatten().filter(|o| match o {
+            Op::Set { id, .. } => scene.node(*id).is_some(),
+            _ => false,
+        }));
         // Context popovers and menus print their item's index.
         for ctx in self.expansion.contexts.values() {
             let Some(n) = ctx.bound else { continue };

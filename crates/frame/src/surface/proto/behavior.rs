@@ -23,8 +23,8 @@ use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 use super::{
-    Assign, Axis, BindingIssue, Catalog, Chord, Command, Condition, Control, ControlKind, CurveInput,
-    EntryId, ParamAddr, SlotRole, StreamKind,
+    Assign, Axis, BindingIssue, Catalog, Chord, Command, Condition, Control, ControlKind,
+    CurveInput, EntryId, ParamAddr, SlotRole, StreamKind,
 };
 
 pub use crate::motion::proto::Easing;
@@ -592,6 +592,30 @@ impl Control {
             }
             if w.wheel.is_some() && w.wheel == w.pan {
                 wrong("the same wheel both zooms and moves the window".into());
+            }
+        }
+        if let Some(i) = &self.interact {
+            // In a template its value is its item's index.
+            if let Some(c) = &i.carries
+                && c.value != super::INDEX
+                && c.number().is_none()
+            {
+                wrong(format!(
+                    "it carries `{}`; give a number, or `{{n}}` for the item's own",
+                    c.value
+                ));
+            }
+            for r in &i.takes {
+                if r.set.is_empty() {
+                    wrong(format!("it takes a `{}` and sets nothing", r.kind));
+                }
+                let mut given = r.set.iter().chain(&r.then);
+                if r.repeat.is_none() && given.any(|g| g.addr.0.contains(super::ITEM_INDEX)) {
+                    wrong(format!(
+                        "it takes a `{}` into `{{item}}`: name the `repeat` that is of",
+                        r.kind
+                    ));
+                }
             }
         }
         for l in self.interact.iter().flat_map(|i| &i.links) {

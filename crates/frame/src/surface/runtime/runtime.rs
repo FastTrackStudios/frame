@@ -79,6 +79,7 @@ mod transition;
 mod window;
 mod zoom;
 // Shader nodes' live inputs.
+mod carry;
 mod hand_over;
 mod shader_inputs;
 mod tails;

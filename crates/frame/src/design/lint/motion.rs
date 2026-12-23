@@ -1,4 +1,5 @@
-//! Rule `motion`: every node's motions read things that exist.
+//! Rule `motion`: every node's motions read things that exist (one in a
+//! `Repeat` as its first item has it).
 //!
 //! - error: an expression that doesn't parse, a param or feed the catalog
 //!   doesn't have, a feed read the wrong way (`level()` of a scalar),
@@ -10,9 +11,11 @@
 
 use std::collections::HashSet;
 
-use crate::document::proto::motion::{FeedRead, Source, Target, expr};
-use crate::document::proto::{NodeKind, Scene};
-use crate::surface::proto::{Catalog, EntryId, FeedKind, ParamAddr};
+use crate::document::proto::motion::{FeedRead, Motion, Source, Target, expr};
+use crate::document::proto::{NodeId, NodeKind, Scene};
+use crate::surface::proto::{
+    Catalog, ControlKind, EntryId, FeedKind, ParamAddr, is_templated, substitute,
+};
 
 use super::{Issue, Severity, nearest};
 
@@ -26,7 +29,10 @@ pub(crate) fn check(scene: &Scene, catalog: &Catalog, out: &mut Vec<Issue>) {
         .collect();
     for id in scene.walk(scene.root) {
         let Some(node) = scene.node(id) else { continue };
+        let first = first_item(scene, id);
         for (i, m) in node.motion.iter().enumerate() {
+            let own = first.and_then(|n| for_item(m, n));
+            let m = own.as_ref().unwrap_or(m);
             let mut push = |severity, message: String, fix: String| {
                 out.push(Issue {
                     severity,
@@ -91,6 +97,26 @@ pub(crate) fn check(scene: &Scene, catalog: &Catalog, out: &mut Vec<Issue>) {
             }
         }
     }
+}
+
+/// The first item of the `Repeat` that `id` is in (or is).
+fn first_item(scene: &Scene, id: NodeId) -> Option<u32> {
+    let mut at = Some(id);
+    while let Some(node) = at.and_then(|id| scene.node(id)) {
+        if let Some(ControlKind::Repeat { first, .. }) = node.control.as_ref().map(|c| &c.kind) {
+            return Some(*first);
+        }
+        at = node.parent;
+    }
+    None
+}
+
+/// `m` as item `n` has it, where it says `{n}`.
+fn for_item(m: &Motion, n: u32) -> Option<Motion> {
+    let json = serde_json::to_string(m).ok()?;
+    is_templated(&json)
+        .then(|| serde_json::from_str(&substitute(&json, n)).ok())
+        .flatten()
 }
 
 fn geometric(t: &Target) -> bool {

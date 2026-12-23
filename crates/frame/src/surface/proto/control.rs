@@ -685,6 +685,14 @@ pub enum SlotRole {
     PeakMarker,
     /// The text saying where the `PeakMarker` of the same order is.
     PeakLabel,
+    /// Shown only while something this control takes is being carried.
+    Takes,
+    /// Shown only while it is over this control: let go, it is connected.
+    TakesOver,
+    /// The line from a control that [carries](crate::surface::proto::Carry)
+    /// to the pointer: its outline becomes it (stroke it), and it is hidden
+    /// while nothing is carried.
+    CarryLine,
 }
 
 /// "Node `node` plays `role`." `node` is a design node id (uuid).
@@ -1003,6 +1011,11 @@ impl Control {
                     .map(|c| &c.addr),
             );
             out.extend(i.add.iter().flat_map(|a| &a.set).map(|a| &a.addr));
+            let whens = i.takes.iter().filter_map(|r| r.when.as_ref());
+            out.extend(whens.map(|c| &c.addr));
+            // The ones that name an item are looked at with the repeat.
+            let given = i.takes.iter().flat_map(|r| r.set.iter().chain(&r.then));
+            out.extend(given.map(|g| &g.addr).filter(|a| !a.0.contains('{')));
             for l in &i.links {
                 out.push(&l.target);
                 out.extend(l.when.iter().map(|c| &c.addr));

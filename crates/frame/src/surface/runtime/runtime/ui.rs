@@ -156,6 +156,8 @@ pub(crate) struct Ui {
     pub drawing: Option<super::drawing::Drawing>,
     /// How far each drawn-on canvas has dimmed the rest.
     pub dims: HashMap<NodeId, super::ramp::Ramp>,
+    /// A source in the hand.
+    pub carry: Option<super::carry::Carrying>,
     /// A canvas's axis in the hand.
     pub window: Option<super::window::WindowDrag>,
     /// A drag on a range that grows.
@@ -191,6 +193,7 @@ impl Ui {
             (m.to.0.to_bits(), m.to.1.to_bits()).hash(&mut h);
         }
         self.outside.hash(&mut h);
+        self.carry.map(|c| (c.from, c.out, c.over)).hash(&mut h);
         if let Some(e) = &self.edit {
             (e.node, e.caret, e.anchor).hash(&mut h);
         }
@@ -215,6 +218,8 @@ impl Ui {
         self.dims.retain(|id, _| alive(id));
         self.peaks.clear();
         self.grab = None;
+        self.window = self.window.filter(|d| alive(&d.canvas));
+        self.carry = self.carry.filter(|c| alive(&c.from));
         self.drawing = self.drawing.take().filter(|d| alive(&d.canvas));
         if self.edit.as_ref().is_some_and(|e| !alive(&e.node)) {
             self.edit = None;
@@ -1336,6 +1341,7 @@ impl Runtime {
         });
         self.ui.outside = None;
         self.ui.group = None;
+        self.ui.carry = None;
         self.ui.wheel_drag = None;
         let Some(id) = hit else {
             if !mods.fine {
@@ -1439,7 +1445,9 @@ impl Runtime {
             }
         }
         self.update_active();
-        calls.extend(self.feed(id, input, t));
+        if !self.pick_up(id, input) {
+            calls.extend(self.feed(id, input, t));
+        }
         calls
     }
 
@@ -1472,7 +1480,7 @@ impl Runtime {
             }
             return calls;
         }
-        if self.go_on_drawing(x, y) {
+        if self.go_on_drawing(x, y) || self.carry_on(x, y) {
             return Vec::new();
         }
         if let Some(calls) = self.drag_window(x, y, t) {
@@ -1567,6 +1575,12 @@ impl Runtime {
         }
         if let Some(calls) = self.drop_window(input, t) {
             self.captured = None;
+            return calls;
+        }
+        if self.put_down(input, t, &mut calls).is_some() {
+            self.captured = None;
+            self.ui.group = None;
+            self.update_active();
             return calls;
         }
         let inert = press.as_ref().is_some_and(|p| p.inert);
@@ -2362,7 +2376,7 @@ impl Runtime {
     }
 
     fn route_key(&mut self, key: Key, mods: Modifiers, t: f64) -> Option<Vec<EngineCall>> {
-        if key == Key::Escape && self.drop_drawing() {
+        if key == Key::Escape && (self.drop_drawing() || self.drop_carried()) {
             self.captured = None;
             return Some(Vec::new());
         }

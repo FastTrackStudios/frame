@@ -497,6 +497,28 @@ of `when` holds.
 - `clear`: set when one is removed. Lint warns where that leaves it there.
 - With a `used` as well, either will do; adding and removing switch it too.
 
+### Dragging one control onto another (`carries`, `takes`)
+
+A source pulled onto a knob connects the two: the next free item of a `Repeat`
+of connections gets the source's number and the knob's.
+
+```jsx
+"interact":{"carries":{"kind":"source","value":"{n}"}}
+"interact":{"takes":[{"kind":"source","repeat":"…slots…","set":[{"addr":"mod/s{item}_source"},{"addr":"mod/s{item}_target","value":4}],"then":[{"addr":"mod/s{item}_depth","value":0.5}]}]}
+```
+
+- `carries.value`: a number, or `{n}` for the item's own. Pressed and let go
+  without a drag, the control does what it always does.
+- `takes[].set`: the values that make the connection, `value` left out for the
+  one carried. A connection that is there already is not made twice. `then`:
+  what a new one starts with. In addresses `{item}` is the item taken,
+  `{carried}` the value carried. Without `repeat` the values are just set.
+- `when` (a condition): takes it only while that holds.
+- Slots: `Takes` (shown on every control that would take what is in the hand),
+  `TakesOver` (on the one under the pointer) and, on the source, `CarryLine` (a
+  stroked vector that becomes the line to the pointer; draw it above the rest).
+- Escape, or letting go elsewhere, drops it.
+
 ### A reading that is held (`hold`)
 
 A meter, a gauge, a readout or a plot on a feed that shows the furthest reading

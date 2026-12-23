@@ -12,6 +12,9 @@ use crate::surface::runtime::runtime::text::EditView;
 pub struct Interaction {
     pub selected: bool,
     pub hovered: bool,
+    /// Something it takes is in the hand; and is over it.
+    pub takes: bool,
+    pub takes_over: bool,
     /// The colour its `Tint` slots take.
     pub tint: Option<Color>,
     /// The stops of their gradients too, each as bright as it was.
@@ -41,6 +44,10 @@ pub(crate) fn slot_ops(ops: &mut Vec<Op>, node: &Node, role: SlotRole, on: bool,
     match role {
         SlotRole::Selected => show(ops, s.selected),
         SlotRole::Hovered => show(ops, s.hovered),
+        SlotRole::Takes => show(ops, s.takes),
+        SlotRole::TakesOver => show(ops, s.takes_over),
+        // Drawn with the rest that floats while it is one.
+        SlotRole::CarryLine => show(ops, false),
         SlotRole::On => show(ops, on),
         SlotRole::Off => show(ops, !on),
         SlotRole::Placeholder => show(

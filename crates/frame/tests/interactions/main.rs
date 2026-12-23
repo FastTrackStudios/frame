@@ -3,6 +3,7 @@
 
 mod between;
 mod common;
+mod connect;
 mod draw;
 mod ends;
 mod feeds;

@@ -17,7 +17,7 @@ const DRAG_PX: f64 = 120.0;
 /// A drag of the window on a canvas.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) struct WindowDrag {
-    canvas: NodeId,
+    pub canvas: NodeId,
     from: (f64, f64),
     /// The window when it began, as shares of the axis.
     at: (f64, f64),

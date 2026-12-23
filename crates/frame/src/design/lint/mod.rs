@@ -31,8 +31,8 @@ use std::collections::{BTreeMap, HashMap};
 use crate::document::proto::{Color, Node, NodeId, PaintKind, Scene};
 use crate::render::LayoutBox;
 use crate::surface::proto::{
-    BUILTIN_CURVES, BUILTIN_FITS, Catalog, Chord, Command, Control, ControlKind, CurveInput, MidiMessage,
-    SlotRole, Source,
+    BUILTIN_CURVES, BUILTIN_FITS, Catalog, Chord, Command, Control, ControlKind, CurveInput,
+    ITEM_INDEX, MidiMessage, ParamAddr, SlotRole, Source,
 };
 use facet::Facet;
 use serde::{Deserialize, Serialize};
@@ -356,6 +356,55 @@ impl Cx<'_> {
         }
     }
 
+    /// What is carried has somewhere to go, and what takes it sets params
+    /// there are.
+    fn carries(&mut self, node: &Node, control: &Control) {
+        let Some(i) = &control.interact else {
+            return;
+        };
+        if let Some(c) = &i.carries {
+            let taken = self.scene.nodes.values().any(|n| {
+                let i = n.control.as_ref().and_then(|c| c.interact.as_ref());
+                i.is_some_and(|i| i.takes.iter().any(|r| r.kind == c.kind))
+            });
+            if !taken {
+                self.push(
+                    Severity::Warning,
+                    "carry",
+                    node,
+                    format!("nothing takes the `{}` it carries", c.kind),
+                    "give a control a `takes` of that kind".into(),
+                );
+            }
+        }
+        for r in &i.takes {
+            let Some(repeat) = r.repeat.map(NodeId) else {
+                continue;
+            };
+            self.repeats(node, "connects in", repeat);
+            let of = self.scene.node(repeat).and_then(|n| n.control.as_ref());
+            let Some(ControlKind::Repeat { first, .. }) = of.map(|c| &c.kind) else {
+                continue;
+            };
+            let first = first.to_string();
+            let given = r.set.iter().chain(&r.then);
+            let unknown: Vec<String> = given
+                .map(|g| g.addr.0.replace(ITEM_INDEX, &first))
+                .filter(|a| !a.contains('{'))
+                .filter(|a| self.catalog.param(&ParamAddr::new(a.clone())).is_none())
+                .collect();
+            for a in unknown {
+                self.push(
+                    Severity::Error,
+                    "carry",
+                    node,
+                    format!("it sets `{a}`, which is no param"),
+                    "write the address with `{item}` where the item's index goes".into(),
+                );
+            }
+        }
+    }
+
     /// `Restart` names a control that holds something.
     fn restarts(&mut self, node: &Node, control: &Control) {
         for named in control.commands().filter_map(|c| match c {
@@ -383,6 +432,7 @@ impl Cx<'_> {
         self.transition(node, control);
         self.hands(node, control);
         self.restarts(node, control);
+        self.carries(node, control);
         if let ControlKind::Handle { x_map, y_map, .. } = &control.kind
             && x_map.scale.iter().chain(&y_map.scale).any(|s| s.by == 0.0)
         {
