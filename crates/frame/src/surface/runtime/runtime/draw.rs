@@ -85,6 +85,7 @@ impl Runtime {
                 _ => position,
             };
             i.tint = ramp(&control.tint, at);
+            i.tint_shades = control.tint_shades;
         }
         match &control.kind {
             ControlKind::Canvas { .. } => {

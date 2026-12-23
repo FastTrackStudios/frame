@@ -16,6 +16,7 @@ mod places;
 mod popover;
 mod stretch;
 mod tails;
+mod tint;
 mod transition;
 mod uses;
 mod window;

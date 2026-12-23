@@ -2,7 +2,7 @@
 //! pairs, colour tints, a text field's caret and selection, a canvas's
 //! marquee, a menu's highlight.
 
-use crate::document::proto::{Color, Node, Op, PaintKind, Prop, Size, Transform};
+use crate::document::proto::{Color, Node, Op, Paint, PaintKind, Prop, Size, Transform};
 use crate::surface::proto::SlotRole;
 
 use crate::surface::runtime::runtime::text::EditView;
@@ -14,6 +14,8 @@ pub struct Interaction {
     pub hovered: bool,
     /// The colour its `Tint` slots take.
     pub tint: Option<Color>,
+    /// The stops of their gradients too, each as bright as it was.
+    pub tint_shades: bool,
     /// A text field being edited.
     pub edit: Option<EditView>,
     /// Its text is empty (a text param with no text): `Value` hides,
@@ -47,7 +49,7 @@ pub(crate) fn slot_ops(ops: &mut Vec<Op>, node: &Node, role: SlotRole, on: bool,
         ),
         SlotRole::Tint => {
             if let Some(c) = s.tint {
-                tint_ops(ops, node, c);
+                tint_ops(ops, node, c, s.tint_shades);
             }
         }
         SlotRole::Caret => match &s.edit {
@@ -117,40 +119,52 @@ pub(crate) fn slot_ops(ops: &mut Vec<Op>, node: &Node, role: SlotRole, on: bool,
     }
 }
 
-/// Recolour a node's solid fills, solid stroke and light to `c`, keeping
-/// each paint's alpha.
-fn tint_ops(ops: &mut Vec<Op>, node: &Node, c: Color) {
-    let recolor = |paints: &[crate::document::proto::Paint]| {
-        paints
-            .iter()
-            .map(|p| match &p.kind {
-                PaintKind::Solid { color } => crate::document::proto::Paint {
-                    kind: PaintKind::Solid {
-                        color: Color { a: color.a, ..c },
-                    },
-                    ..p.clone()
-                },
-                _ => p.clone(),
-            })
-            .collect::<Vec<_>>()
-    };
-    if node
-        .fills
-        .iter()
-        .any(|p| matches!(p.kind, PaintKind::Solid { .. }))
-    {
-        ops.push(set(node.id, Prop::Fills(recolor(&node.fills))));
+/// `paint` in colour `c`, keeping its alpha; a gradient only with `shades`.
+/// `None` for one that stays as it is.
+fn tinted(paint: &Paint, c: Color, shades: bool) -> Option<Paint> {
+    let mut paint = paint.clone();
+    match &mut paint.kind {
+        PaintKind::Solid { color } => *color = Color { a: color.a, ..c },
+        PaintKind::LinearGradient { stops, .. }
+        | PaintKind::RadialGradient { stops, .. }
+        | PaintKind::AngularGradient { stops, .. }
+            if shades =>
+        {
+            let bright = |c: &Color| c.r.max(c.g).max(c.b);
+            let most = stops.iter().map(|s| bright(&s.color)).fold(0.0, f64::max);
+            for s in stops {
+                let k = if most > 0.0 {
+                    bright(&s.color) / most
+                } else {
+                    1.0
+                };
+                s.color = Color::rgba(c.r * k, c.g * k, c.b * k, s.color.a);
+            }
+        }
+        _ => return None,
     }
-    if node
-        .stroke
-        .paints
-        .iter()
-        .any(|p| matches!(p.kind, PaintKind::Solid { .. }))
-    {
+    Some(paint)
+}
+
+/// Recolour a node's solid fills, solid stroke and light to `c`, keeping
+/// each paint's alpha; with `shades`, its gradients as well.
+fn tint_ops(ops: &mut Vec<Op>, node: &Node, c: Color, shades: bool) {
+    let recolor = |paints: &[Paint]| {
+        let new: Vec<Option<Paint>> = paints.iter().map(|p| tinted(p, c, shades)).collect();
+        new.iter().any(Option::is_some).then(|| {
+            let both = new.into_iter().zip(paints);
+            both.map(|(new, old)| new.unwrap_or_else(|| old.clone()))
+                .collect::<Vec<_>>()
+        })
+    };
+    if let Some(fills) = recolor(&node.fills) {
+        ops.push(set(node.id, Prop::Fills(fills)));
+    }
+    if let Some(paints) = recolor(&node.stroke.paints) {
         ops.push(set(
             node.id,
             Prop::Stroke(crate::document::proto::Stroke {
-                paints: recolor(&node.stroke.paints),
+                paints,
                 ..node.stroke.clone()
             }),
         ));

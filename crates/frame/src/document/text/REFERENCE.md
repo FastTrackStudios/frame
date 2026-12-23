@@ -506,6 +506,9 @@ of `when` holds.
   `…freq` input is one of them, so a narrow band is drawn to its tip.
 - A `Plot`'s `to_edges`: a spectrum goes on at its first and last level to the
   edges of a wider axis.
+- `tint_shades: true` beside a `tint`: its `Tint` slots' gradients take the
+  colour too, every stop as bright next to the brightest as it was, with its
+  alpha. Without it only solid paints are tinted.
 - `arc_from`: where a `ValueArc` starts, in the param's units.
 - `peaks.range`: `{"param":"eq/analyser_range","spans":[[-60,0],[-90,0]]}`, the
   canvas's dB by a choice param, instead of `min` and `max`.

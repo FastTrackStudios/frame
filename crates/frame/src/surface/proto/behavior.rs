@@ -523,6 +523,11 @@ impl Control {
                 ));
             }
         }
+        if self.tint_shades && self.slots_of(SlotRole::Tint).next().is_none() {
+            wrong("`tint_shades` shades nothing: it has no `Tint` slot".into());
+        } else if self.tint_shades && self.tint.is_empty() {
+            wrong("`tint_shades` needs a `tint` to shade with".into());
+        }
         if let Some(w) = &self.window {
             let axis = match &self.kind {
                 ControlKind::Canvas { x, .. }

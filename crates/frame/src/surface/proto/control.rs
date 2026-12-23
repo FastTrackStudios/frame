@@ -743,6 +743,11 @@ pub struct Control {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     #[facet(default)]
     pub tint: Vec<String>,
+    /// `Tint` slots take the tint into their gradients too: every stop keeps
+    /// how bright it is next to the brightest of its gradient, and its alpha.
+    #[serde(default)]
+    #[facet(default)]
+    pub tint_shades: bool,
     /// How a popover fades, waits, and holds still while it is used.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[facet(default)]
@@ -865,6 +870,7 @@ impl Control {
             show_if: None,
             zoom: None,
             tint: Vec::new(),
+            tint_shades: false,
             presence: None,
             between: None,
             draw: None,
