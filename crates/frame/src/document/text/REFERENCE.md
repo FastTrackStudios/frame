@@ -450,6 +450,21 @@ holds, and back when it does not, with other nodes fading on their own times:
 - A menu row's `enabled` (a condition): dimmed and not to be picked while it
   does not hold.
 
+### Items that are there by their values (`uses`)
+
+A `Repeat` whose items have no switch of their own: an item is there while any
+of `when` holds.
+
+```jsx
+"kind":{"Repeat":{"first":1,"count":8,"used":null}},
+"uses":{"when":[{"addr":"eq/b{n}_gain","any_of":[0],"not":true}],"make":[{"addr":"eq/b{n}_gain","value":3}],"clear":[{"addr":"eq/b{n}_gain","value":0}]}
+```
+
+- `make`: set when an item is added (a double-click on a canvas, a peak, a
+  fitted drawing), before the place and values the add itself gives it.
+- `clear`: set when one is removed. Lint warns where that leaves it there.
+- With a `used` as well, either will do; adding and removing switch it too.
+
 ### Small things controls take
 
 - A `Handle` axis's `scale`: `[{"when":{"addr":"eq/b{n}_shape","any_of":[1,2]},"by":0.5}]`,

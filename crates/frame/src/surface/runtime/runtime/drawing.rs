@@ -14,6 +14,7 @@ use crate::surface::runtime::gesture::{Input, Modifiers};
 use crate::surface::runtime::plot::Trace;
 
 use super::ramp::Ramp;
+use super::repeat::Template;
 use super::shown::Drawn;
 use super::ui::chord;
 use super::{EngineCall, Runtime};
@@ -266,9 +267,7 @@ impl Runtime {
                 break;
             };
             self.fill_item(rule, item, n, t, calls);
-            if let Some(used) = tpl.used_addr(n) {
-                self.set_real(&used, 1.0, t, calls);
-            }
+            self.switch_on(&tpl, n, t, calls);
         }
         self.update_active();
     }
@@ -291,8 +290,21 @@ impl Runtime {
         }
     }
 
+    /// An item that has its values is in use from here on.
+    pub(super) fn switch_on(
+        &mut self,
+        tpl: &Template,
+        n: u32,
+        t: f64,
+        calls: &mut Vec<EngineCall>,
+    ) {
+        if let Some(used) = tpl.used_addr(n) {
+            self.set_real(&used, 1.0, t, calls);
+        }
+    }
+
     /// The next free item of a repeat, every param of it back at its
-    /// default (not in use yet).
+    /// default and then at what makes it used (its `used` still off).
     pub(super) fn take_item(
         &mut self,
         template: NodeId,
@@ -317,6 +329,12 @@ impl Runtime {
                     let b = Binding::param(addr.0.clone());
                     self.send(&b, default, EditPhase::End, t, calls);
                 }
+            }
+        }
+        if let Some(uses) = &tpl.uses {
+            for a in &uses.make {
+                let addr = ParamAddr::new(substitute(&a.addr.0, n));
+                self.set_real(&addr, a.value, t, calls);
             }
         }
         Some(n)

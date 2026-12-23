@@ -10,7 +10,7 @@ use facet::Facet;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
-use crate::surface::proto::behavior::{CurveRef, DrawRule, PeakRule, Presence};
+use crate::surface::proto::behavior::{CurveRef, DrawRule, PeakRule, Presence, Uses};
 use crate::surface::proto::curve::Curve;
 use crate::surface::proto::interact::{
     AddRule, ClickAction, Command, Condition, Interact, MenuItem, Placement, Show, Zoom,
@@ -775,6 +775,10 @@ pub struct Control {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[facet(default)]
     pub arc_from: Option<f64>,
+    /// Which items of a `Repeat` are there, by their values.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[facet(default)]
+    pub uses: Option<Uses>,
 }
 
 /// 0 VU = −18 dBFS: the digital operating level every VU meter is
@@ -863,6 +867,7 @@ impl Control {
             samples: None,
             to_edges: false,
             arc_from: None,
+            uses: None,
         }
     }
 
@@ -1006,6 +1011,10 @@ impl Control {
         }
         if let Some(z) = &self.zoom {
             out.push(&z.param);
+        }
+        if let Some(u) = &self.uses {
+            out.extend(u.when.iter().map(|c| &c.addr));
+            out.extend(u.make.iter().chain(&u.clear).map(|a| &a.addr));
         }
         out
     }

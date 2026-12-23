@@ -16,7 +16,9 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use crate::document::proto::{Node, NodeId, NodeKind};
-use crate::surface::proto::{Control, ControlKind, ParamAddr, Source, substitute};
+use crate::surface::proto::{
+    Assign, Condition, Control, ControlKind, ParamAddr, Source, Uses, substitute,
+};
 use uuid::Uuid;
 
 use super::Surface;
@@ -34,6 +36,10 @@ pub struct Template {
     pub count: u32,
     /// Templated (`{n}`) address of the item's `used` flag.
     pub used: Option<ParamAddr>,
+    /// Or what its values say of it, with what makes it so.
+    pub uses: Option<Uses>,
+    /// When each item is there: any of these holds.
+    whens: BTreeMap<u32, Vec<Condition>>,
     /// Instance roots, by index.
     pub instances: BTreeMap<u32, NodeId>,
     /// The template's nodes, itself first, and their controls as authored.
@@ -54,11 +60,39 @@ impl Template {
             .map(|u| ParamAddr::new(substitute(&u.0, n)))
     }
 
+    /// Whether its items can be unused at all.
+    #[must_use]
+    pub fn conditional(&self) -> bool {
+        self.used.is_some() || self.uses.is_some()
+    }
+
+    /// Whether item `n` is there; `holds` tests a condition.
+    pub(super) fn is_used(&self, n: u32, holds: impl Fn(&Condition) -> bool) -> bool {
+        match self.whens.get(&n) {
+            Some(any) => any.iter().any(holds),
+            None => !self.conditional(),
+        }
+    }
+
+    /// What takes item `n` away.
+    pub(super) fn clear(&self, n: u32) -> Vec<Assign> {
+        let own = |a: &Assign| Assign {
+            addr: ParamAddr::new(substitute(&a.addr.0, n)),
+            value: a.value,
+        };
+        let uses = self.uses.iter().flat_map(|u| &u.clear).map(own);
+        let used = self.used_addr(n).map(|addr| Assign { addr, value: 0.0 });
+        uses.chain(used).collect()
+    }
+
     /// The prefix every param of item `n` shares (`eq/b3_`): the `used`
-    /// address up to its index and the separator after it.
+    /// address (or the first of its conditions') up to its index and the
+    /// separator after it.
     #[must_use]
     pub fn family_prefix(&self, n: u32) -> Option<String> {
-        let used = &self.used.as_ref()?.0;
+        let first = |u: &Uses| u.when.first().map(|c| c.addr.clone());
+        let used = self.used.clone();
+        let used = used.or_else(|| self.uses.as_ref().and_then(first))?.0;
         let at = used.find(crate::surface::proto::INDEX)? + crate::surface::proto::INDEX.len();
         let sep = used[at..]
             .chars()
@@ -263,6 +297,7 @@ pub fn expand(mut surface: Surface) -> (Surface, Expansion) {
         let nodes = surface.scene.walk(root);
         ex.template_nodes.extend(nodes.iter().copied());
         let parent = surface.scene.node(root).and_then(|n| n.parent);
+        let uses = surface.controls.get(&root).and_then(|c| c.uses.clone());
         // The template stays in the tree, hidden and inert.
         let mut controls = BTreeMap::new();
         for id in &nodes {
@@ -285,6 +320,8 @@ pub fn expand(mut surface: Surface) -> (Surface, Expansion) {
             first,
             count,
             used,
+            uses,
+            whens: BTreeMap::new(),
             instances: BTreeMap::new(),
             handles: controls
                 .values()
@@ -293,6 +330,18 @@ pub fn expand(mut surface: Surface) -> (Surface, Expansion) {
             controls,
             empty: BTreeSet::new(),
         };
+        if template.conditional() {
+            for n in first..first.saturating_add(count) {
+                let own = |c: &Condition| Condition {
+                    addr: ParamAddr::new(substitute(&c.addr.0, n)),
+                    ..c.clone()
+                };
+                let on = template.used_addr(n).map(|a| Condition::on(a.0));
+                let when = template.uses.iter().flat_map(|u| &u.when).map(own);
+                let when = on.into_iter().chain(when).collect();
+                template.whens.insert(n, when);
+            }
+        }
         let mut at = parent
             .and_then(|p| surface.scene.node(p))
             .and_then(|p| p.children.iter().position(|c| *c == root))

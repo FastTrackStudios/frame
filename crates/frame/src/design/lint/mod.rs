@@ -330,7 +330,34 @@ impl Cx<'_> {
         }
     }
 
+    /// Items that are there by their values can be made and taken away.
+    fn uses(&mut self, node: &Node, control: &Control) {
+        let (Some(u), ControlKind::Repeat { used: None, .. }) = (&control.uses, &control.kind)
+        else {
+            return;
+        };
+        if !u.clears() {
+            self.push(
+                Severity::Warning,
+                "repeat-uses",
+                node,
+                "an item taken away may still be used".into(),
+                "give `uses.clear` a value for every address in `when` that ends it".into(),
+            );
+        }
+        if !u.makes() {
+            self.push(
+                Severity::Info,
+                "repeat-uses",
+                node,
+                "adding an item does not make it used by itself".into(),
+                "give `uses.make` a value one of `when` holds for, or let the add set it".into(),
+            );
+        }
+    }
+
     fn behaviors(&mut self, node: &Node, control: &Control) {
+        self.uses(node, control);
         self.transition(node, control);
         self.hands(node, control);
         if let ControlKind::Handle { x_map, y_map, .. } = &control.kind

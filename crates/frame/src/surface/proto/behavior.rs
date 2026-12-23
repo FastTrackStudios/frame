@@ -9,6 +9,8 @@
 //! - [`DrawRule`]: freehand drawing on a [`Canvas`](crate::surface::proto::ControlKind::Canvas),
 //!   handed over as one edit or fitted into items ([`FitRule`]).
 //! - [`PeakRule`]: the peaks of a spectrum under the pointer, to grab.
+//! - [`Uses`]: which items of a [`Repeat`](crate::surface::proto::ControlKind::Repeat)
+//!   are there, by their values.
 //! - [`Transition`]: one part going into another's place, others fading.
 //! - [`CurveRef`]: the other edge of a [`Curve`](crate::surface::proto::ControlKind::Curve)'s
 //!   filled region.
@@ -26,6 +28,44 @@ use super::{
 };
 
 pub use crate::motion::proto::Easing;
+
+/// When an item of a [`Repeat`](ControlKind::Repeat) is there, for items
+/// without a switch of their own: a band that counts once its gain is not 0,
+/// a slot once it has a source. Addresses name the item with `{n}`.
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize, Facet)]
+pub struct Uses {
+    /// An item is used while any of these holds (or its `used` is on).
+    pub when: Vec<Condition>,
+    /// What makes one used: set when it is added, before the values the add
+    /// itself gives it.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[facet(default)]
+    pub make: Vec<Assign>,
+    /// What makes one unused: set when it is removed.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[facet(default)]
+    pub clear: Vec<Assign>,
+}
+
+impl Uses {
+    /// Whether [`Self::clear`] ends every condition by itself.
+    #[must_use]
+    pub fn clears(&self) -> bool {
+        self.when.iter().all(|c| {
+            let last = self.clear.iter().rfind(|a| a.addr == c.addr);
+            last.is_some_and(|a| !c.test(a.value))
+        })
+    }
+
+    /// Whether [`Self::make`] makes one hold by itself.
+    #[must_use]
+    pub fn makes(&self) -> bool {
+        self.when.iter().any(|c| {
+            let last = self.make.iter().rfind(|a| a.addr == c.addr);
+            last.is_some_and(|a| c.test(a.value))
+        })
+    }
+}
 
 /// How a popover comes, goes and follows its anchor. Without one it is up or
 /// down at once.
@@ -481,6 +521,14 @@ impl Control {
                     "draw `fade_ms` is {}; it is a time in ms",
                     d.fade_ms
                 ));
+            }
+        }
+        if let Some(u) = &self.uses {
+            if !matches!(self.kind, ControlKind::Repeat { .. }) {
+                wrong("only a repeat has items to use: put `uses` beside its `Repeat`".into());
+            }
+            if u.when.is_empty() {
+                wrong("`uses` has no condition in `when`".into());
             }
         }
         if let Some(p) = &self.peaks {

@@ -330,8 +330,7 @@ impl Runtime {
         let Some(t) = self.expansion.templates.get(&template) else {
             return false;
         };
-        t.used_addr(n)
-            .is_none_or(|a| self.real(&a).is_some_and(|v| v >= 0.5))
+        t.is_used(n, |c| self.holds(c))
     }
 
     /// Whether `cond` holds now.
@@ -1103,7 +1102,7 @@ impl Runtime {
         calls
     }
 
-    /// Remove items: clear their `used` flags.
+    /// Remove items: clear their `used` flags, and set what their `uses` says.
     pub fn remove_items(&mut self, items: &[(NodeId, u32)], t: f64) -> Vec<EngineCall> {
         let mut calls = Vec::new();
         let mut done: Vec<(NodeId, u32)> = Vec::new();
@@ -1124,15 +1123,10 @@ impl Runtime {
             calls.extend(self.end_drag(t));
         }
         for (template, n) in &done {
-            let Some(addr) = self
-                .expansion
-                .templates
-                .get(template)
-                .and_then(|tpl| tpl.used_addr(*n))
-            else {
-                continue;
-            };
-            self.set_real(&addr, 0.0, t, &mut calls);
+            let tpl = self.expansion.templates.get(template);
+            for a in tpl.map(|tpl| tpl.clear(*n)).unwrap_or_default() {
+                self.set_real(&a.addr, a.value, t, &mut calls);
+            }
         }
         self.ui.selected.retain(|s| {
             self.expansion
@@ -1211,9 +1205,7 @@ impl Runtime {
         {
             self.set_real(&resolve(&s.addr), s.value, t, &mut calls);
         }
-        if let Some(used) = tpl.used_addr(n) {
-            self.set_real(&used, 1.0, t, &mut calls);
-        }
+        self.switch_on(&tpl, n, t, &mut calls);
         // Select the new item's selectable control.
         let new = self
             .surface

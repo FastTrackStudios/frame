@@ -14,4 +14,5 @@ mod popover;
 mod stretch;
 mod tails;
 mod transition;
+mod uses;
 mod zoom;

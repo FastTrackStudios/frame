@@ -95,7 +95,7 @@ impl Index {
         let scene = &surface.scene;
         let mut out = Self::default();
         for (template, t) in &expansion.templates {
-            if t.used.is_some() {
+            if t.conditional() {
                 let items = t.instances.iter();
                 out.items
                     .extend(items.map(|(n, root)| (*root, (*template, *n))));
