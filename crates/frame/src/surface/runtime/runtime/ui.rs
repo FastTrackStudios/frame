@@ -113,6 +113,8 @@ pub(crate) struct Ui {
     pub outside: Option<NodeId>,
     /// The last vertical unit a resonance (wheel-mode) drag saw.
     pub wheel_drag: Option<f64>,
+    /// What that drag turns, once it has begun to.
+    pub turning: Option<Binding>,
     /// The drag mode the last move chose (a release keeps it).
     pub drag_mode: Option<DragMode>,
     pub menus: Vec<OpenMenu>,
@@ -1727,7 +1729,8 @@ impl Runtime {
             )
         });
         let held = self.reach(control, (input, began), uv.1, (area, mode), t, &mut calls);
-        if let (true, Some(o)) = (matches!(input, Input::Tick { .. }), &follow) {
+        let turns = matches!(mode, DragMode::Wheel { .. });
+        if let (true, Some(o)) = (matches!(input, Input::Tick { .. }) && !turns, &follow) {
             outputs.push(*o);
         }
         let start = self
@@ -1763,6 +1766,10 @@ impl Runtime {
                     {
                         let now = self.values.get(addr).map_or(0.0, |v| b.to_position(*v));
                         let b = b.clone();
+                        if self.ui.turning.is_none() {
+                            self.send(&b, now, EditPhase::Begin, t, &mut calls);
+                            self.ui.turning = Some(b.clone());
+                        }
                         self.send(
                             &b,
                             (now + dy_px * per_px).clamp(0.0, 1.0),
@@ -1809,6 +1816,15 @@ impl Runtime {
         }
         if matches!(input, Input::Up { .. } | Input::Cancel { .. }) {
             self.ui.reach = None;
+        }
+        // It ends with the drag, or when the keys make it another kind.
+        let turns = turns && !matches!(input, Input::Up { .. } | Input::Cancel { .. });
+        if !turns && let Some(b) = self.ui.turning.take() {
+            let now = match &b.source {
+                Source::Param { addr } => self.values.get(addr).map_or(0.0, |v| b.to_position(*v)),
+                _ => 0.0,
+            };
+            self.send(&b, now, EditPhase::End, t, &mut calls);
         }
         calls
     }
