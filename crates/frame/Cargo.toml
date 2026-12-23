@@ -110,6 +110,11 @@ path = "tests/interactions/main.rs"
 required-features = ["design", "io", "render", "runtime"]
 
 [[test]]
+name = "random"
+path = "tests/random/main.rs"
+required-features = ["design", "io", "render", "runtime"]
+
+[[test]]
 name = "live_from_text"
 path = "tests/live_from_text.rs"
 required-features = ["live", "host-scene"]

@@ -48,6 +48,11 @@ faces-gallery OUT *ARGS:
     cargo build --release -p frame-cli --features anyrender --bin render_surface
     python3 scripts/face_gallery.py {{OUT}} {{ARGS}}
 
+# This checkout against another commit, worked at random: same answers, same
+# pictures. For changes that should only be faster.
+against COMMIT *ARGS:
+    scripts/check-against.sh {{COMMIT}} {{ARGS}}
+
 # Figma parity: import → render → pixel + SVG diff against Figma's own
 # output (crates/frame/render/tests/parity, xtask/scripts).
 parity *ARGS="--all":
