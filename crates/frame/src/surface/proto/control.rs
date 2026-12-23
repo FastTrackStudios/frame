@@ -986,6 +986,10 @@ impl Control {
                     .map(|c| &c.addr),
             );
             out.extend(i.add.iter().flat_map(|a| &a.set).map(|a| &a.addr));
+            for l in &i.links {
+                out.push(&l.target);
+                out.extend(l.when.iter().map(|c| &c.addr));
+            }
         }
         if let Some(c) = &self.show_if {
             out.push(&c.addr);
@@ -1017,6 +1021,20 @@ impl Control {
             out.extend(u.make.iter().chain(&u.clear).map(|a| &a.addr));
         }
         out
+    }
+
+    /// The param whose value a [`Link`](crate::surface::proto::Link) follows: a handle's height (without
+    /// one, its place across), else what the control is bound to.
+    #[must_use]
+    pub fn leading_param(&self) -> Option<&ParamAddr> {
+        let binding = match &self.kind {
+            ControlKind::Handle { x, y, .. } => y.as_ref().or(x.as_ref()),
+            _ => self.binding.as_ref(),
+        };
+        match binding.map(|b| &b.source) {
+            Some(Source::Param { addr }) => Some(addr),
+            _ => None,
+        }
     }
 
     #[must_use]

@@ -445,6 +445,15 @@ holds, and back when it does not, with other nodes fading on their own times:
   popover it is on stays up meanwhile.
 - `slop`: px a press moves before it drags; less is a click and changes
   nothing.
+- `group`: how the rest of a selection goes along. `"Travel"` (without it): by
+  the same distance. `"Scale"`: sideways the same, their height by proportion,
+  so two gains keep their ratio; one at 0 stays, and one grabbed at 0 moves all
+  by the same distance.
+- `links`: `[{"target":"comp/drive","by":-1,"chord":{"option":true},"when":{…}}]`,
+  params that go along while the control is dragged, or turned by the wheel or
+  a key: from where they stood, `by` times as far as its own value moved (in
+  its units; -1: the opposite way). A handle leads by its height. Selected
+  handles dragged along bring their own links. A reset leaves them alone.
 - `add` (a canvas): `[{"chord":{"option":true},"set":[{"addr":"eq/b{n}_dyn_range","value":-6}]}]`,
   what else a double-click with those keys held sets on the item it adds.
 - A menu row's `enabled` (a condition): dimmed and not to be picked while it

@@ -11,7 +11,7 @@ use uuid::Uuid;
 use crate::document::proto::{NodeId, NodeKind};
 use crate::surface::proto::{
     Assign, Binding, Chord, ClickAction, Command, Condition, Control, ControlKind, DragMode,
-    EditPhase, ParamAddr, ParamKind, Placement, Show, Source,
+    EditPhase, GroupMode, ParamAddr, ParamKind, Placement, Show, Source,
 };
 
 use super::repeat::{bind_context, instance_id};
@@ -80,9 +80,17 @@ const MENU_PRESS_MS: f64 = 150.0;
 /// How opaque a menu row is while it is off.
 pub(super) const ROW_OFF: f64 = 0.4;
 
-/// A group drag: the grabbed handle, and every moved handle's unit point
-/// at the start.
-pub(crate) type GroupDrag = (NodeId, HashMap<NodeId, (f64, f64)>);
+/// Where a handle of a group drag was at the start.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct Start {
+    /// Its unit point.
+    uv: (f64, f64),
+    /// Its height's value (engineering units).
+    height: Option<f64>,
+}
+
+/// A group drag: the grabbed handle, and where every moved one began.
+pub(crate) type GroupDrag = (NodeId, HashMap<NodeId, Start>);
 
 /// A text field being edited.
 #[derive(Debug, Clone, PartialEq)]
@@ -109,6 +117,8 @@ pub(crate) struct Ui {
     pub marquee: Option<Marquee>,
     /// Unit points of every handle a group drag moves, at its start.
     pub group: Option<GroupDrag>,
+    /// Params that go along with the drag.
+    pub linked: Vec<super::linked::Linked>,
     /// A handle dragged out of its area (let go there, its item goes).
     pub outside: Option<NodeId>,
     /// The last vertical unit a resonance (wheel-mode) drag saw.
@@ -1383,7 +1393,7 @@ impl Runtime {
             }
             // A group drag: every selected handle moves with this one.
             if self.ui.selected.len() > 1 && self.ui.selected.contains(&id) {
-                let starts: HashMap<NodeId, (f64, f64)> = self
+                let starts: HashMap<NodeId, Start> = self
                     .ui
                     .selected
                     .clone()
@@ -1391,7 +1401,11 @@ impl Runtime {
                     .filter_map(|s| {
                         let c = self.surface.controls.get(&s)?;
                         let (u, v) = self.handle_uv(c)?;
-                        Some((s, (u.unwrap_or(0.5), v.unwrap_or(0.5))))
+                        let start = Start {
+                            uv: (u.unwrap_or(0.5), v.unwrap_or(0.5)),
+                            height: self.height_value(c),
+                        };
+                        Some((s, start))
                     })
                     .collect();
                 self.ui.group = Some((id, starts));
@@ -1731,6 +1745,7 @@ impl Runtime {
             .group
             .as_ref()
             .and_then(|(_, s)| s.get(&id).copied());
+        let scales = interact.group == GroupMode::Scale;
         for o in outputs {
             let Output::SetXy {
                 x: nu,
@@ -1741,7 +1756,7 @@ impl Runtime {
                 self.handle_output(control, o, t, &mut calls);
                 continue;
             };
-            let from = start.unwrap_or(uv);
+            let from = start.map_or(uv, |s| s.uv);
             // Held by the pointer where the range is now.
             let nv = held.map_or(nv, |v| v.clamp(0.0, 1.0));
             let (nu, nv) = match mode {
@@ -1792,14 +1807,25 @@ impl Runtime {
                 && grabbed == id
             {
                 let du = nu - from.0;
-                for (other, (su, sv)) in starts {
+                let ratio = start
+                    .and_then(|s| s.height)
+                    .filter(|h| scales && h.abs() > 1e-6)
+                    .and_then(|h| Some(self.height_value(control)? / h));
+                for (other, Start { uv: (su, sv), height }) in starts {
                     if other == id {
                         continue;
                     }
                     if let Some(oc) = self.surface.controls.get(&other).cloned() {
                         let out = Output::SetXy {
                             x: (su + du).clamp(0.0, 1.0),
-                            y: self.group_height(&oc, sv, from.1, nv).clamp(0.0, 1.0),
+                            // Past the edge of what is shown, it still
+                            // keeps its proportion.
+                            y: ratio
+                                .zip(height)
+                                .and_then(|(k, h)| self.height_of(&oc, h * k))
+                                .unwrap_or_else(|| {
+                                    self.group_height(&oc, sv, from.1, nv).clamp(0.0, 1.0)
+                                }),
                             phase,
                         };
                         self.handle_output(&oc, out, t, &mut calls);

@@ -523,6 +523,21 @@ impl Control {
                 ));
             }
         }
+        for l in self.interact.iter().flat_map(|i| &i.links) {
+            match self.leading_param() {
+                None => wrong(format!(
+                    "`{}` is linked to a control that has no param",
+                    l.target
+                )),
+                Some(own) if *own == l.target => {
+                    wrong(format!("`{own}` is linked to itself"));
+                }
+                Some(_) => {}
+            }
+            if !l.by.is_finite() || l.by == 0.0 {
+                wrong(format!("the link to `{}` moves it by {}", l.target, l.by));
+            }
+        }
         if let Some(u) = &self.uses {
             if !matches!(self.kind, ControlKind::Repeat { .. }) {
                 wrong("only a repeat has items to use: put `uses` beside its `Repeat`".into());

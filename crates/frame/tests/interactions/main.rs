@@ -8,6 +8,7 @@ mod ends;
 mod feeds;
 mod hands;
 mod items;
+mod links;
 mod peaks;
 mod places;
 mod popover;

@@ -63,6 +63,7 @@ pub mod text;
 mod draw;
 mod fill;
 mod index;
+mod linked;
 pub mod shown;
 // Popovers over time: fades, delays, holding still while used.
 mod presence;
@@ -962,6 +963,31 @@ impl Runtime {
         Some(map.axis.to_unit(bound + after + map.shift).clamp(0.0, 1.0))
     }
 
+    /// The value a handle's height stands for (engineering units).
+    fn height_value(&self, control: &Control) -> Option<f64> {
+        match &control.kind {
+            ControlKind::Handle {
+                y:
+                    Some(Binding {
+                        source: Source::Param { addr },
+                        ..
+                    }),
+                ..
+            } => self.real(addr),
+            _ => None,
+        }
+    }
+
+    /// The unit height (not clamped) a handle has at `value`.
+    fn height_of(&self, control: &Control, value: f64) -> Option<f64> {
+        let ControlKind::Handle { y_map, .. } = &control.kind else {
+            return None;
+        };
+        let after: f64 = y_map.after.iter().filter_map(|a| self.real(a)).sum();
+        let axis = self.zoomed_axis(control, &y_map.axis);
+        Some(axis.to_unit(value * self.share(y_map) + after + y_map.shift))
+    }
+
     /// A handle's unit point in its parent (`None` per unmoving axis).
     fn handle_uv(&self, control: &Control) -> Option<(Option<f64>, Option<f64>)> {
         let ControlKind::Handle {
@@ -1255,6 +1281,37 @@ impl Runtime {
     /// Feed input to one control directly (focused keyboard input, a mapped
     /// hardware footswitch, wheel over a hovered control).
     pub fn feed(&mut self, id: NodeId, input: Input, t: f64) -> Vec<EngineCall> {
+        let held = !self.ui.linked.is_empty();
+        match input {
+            Input::Down { mods, .. } => self.link(id, ui::chord(mods)),
+            Input::Wheel { mods, .. } | Input::Key { mods, .. } if !held => {
+                self.link(id, ui::chord(mods));
+            }
+            // A reset is of this one alone.
+            Input::DoubleClick if held => {
+                let mut calls = self.unlink(t);
+                calls.extend(self.feed_one(id, input, t));
+                return calls;
+            }
+            _ => {}
+        }
+        let mut calls = self.feed_one(id, input, t);
+        if !self.ui.linked.is_empty() {
+            let drags = self.gestures.get(&id).is_some_and(Gesture::is_active);
+            // A press that resets moves this one alone.
+            if matches!(input, Input::Down { .. }) && !drags {
+                self.ui.linked.clear();
+            }
+            self.follow_links(t, &mut calls);
+            let over = matches!(input, Input::Up { .. } | Input::Cancel { .. });
+            if over || !held && self.captured != Some(id) {
+                calls.extend(self.unlink(t));
+            }
+        }
+        calls
+    }
+
+    fn feed_one(&mut self, id: NodeId, input: Input, t: f64) -> Vec<EngineCall> {
         let Some(control) = self.surface.controls.get(&id).cloned() else {
             return Vec::new();
         };

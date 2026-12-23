@@ -125,6 +125,39 @@ pub struct DragRule {
     pub when: Option<Condition>,
 }
 
+/// How the rest of a selection goes along with the handle being dragged.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, Facet)]
+#[repr(u8)]
+pub enum GroupMode {
+    /// All by the same distance.
+    #[default]
+    Travel,
+    /// Sideways the same; their height by proportion, so two gains keep
+    /// their ratio (one that starts at 0 stays there). A grabbed handle that
+    /// starts at 0 has no proportion: all go the same distance.
+    Scale,
+}
+
+/// A second param that goes along while this control is dragged, or turned
+/// by the wheel or the keyboard: from where it stood, by `by` times as much
+/// as this one's value has moved (engineering units), so 1 is the same way and
+/// -1 the opposite way. A handle's value is its `y` (without one, its `x`).
+/// Every selected handle dragged along takes its own links with it. A reset
+/// moves only what is reset.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Facet)]
+pub struct Link {
+    pub target: ParamAddr,
+    pub by: f64,
+    /// Only for a drag begun (or a wheel turned) with these keys; without
+    /// it, always.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[facet(default)]
+    pub chord: Option<Chord>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[facet(default)]
+    pub when: Option<Condition>,
+}
+
 /// The wheel over a handle, with `chord` held (and `when` true), turns
 /// `target` by `step` position units a notch (a stepped param moves a whole
 /// detent). The first matching rule wins; none = the handle's own `wheel`.
@@ -417,6 +450,13 @@ pub struct Interact {
     #[serde(default)]
     #[facet(default)]
     pub slop: f64,
+    /// Dragged with others that are selected.
+    #[serde(default)]
+    #[facet(default)]
+    pub group: GroupMode,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[facet(default)]
+    pub links: Vec<Link>,
 }
 
 impl Interact {
