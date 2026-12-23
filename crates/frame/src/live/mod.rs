@@ -25,7 +25,7 @@ use web_time::Instant;
 
 use crate::document::proto::{NodeId, PaintKind, Scene};
 use crate::surface::proto::{Catalog, ParamAddr, ParamValue, Source as Binding, TextValue};
-use crate::surface::runtime::{Bounds, EngineCall, Input, Key, Runtime, Surface};
+use crate::surface::runtime::{Bounds, EngineCall, Input, Key, KeyCode, Runtime, Surface};
 use vello::wgpu;
 use vello::{AaConfig, Renderer, RendererOptions};
 
@@ -498,9 +498,10 @@ impl LiveSurface {
                 if catalog != *rt.catalog() {
                     // New params (a regenerated page): start from the old
                     // values where the addresses carry over.
-                    let values = rt.values();
-                    rt = Runtime::new(surface, catalog);
-                    rt.apply_values(values);
+                    let mut next = Runtime::new(surface, catalog);
+                    rt.hand_over(&mut next);
+                    next.apply_values(rt.values());
+                    rt = next;
                 } else {
                     rt.swap_surface(surface);
                 }
@@ -808,6 +809,26 @@ impl LiveSurface {
         self.dispatch(calls);
         self.dirty = true;
         true
+    }
+
+    /// [`Self::key`], from a host that knows the key cap (see
+    /// [`Runtime::key_at`]).
+    pub fn key_at(&mut self, key: Key, code: KeyCode, mods: Modifiers) -> bool {
+        let t = self.t();
+        let Some(calls) = self.rt.key_at(key, code, mods, t) else {
+            return false;
+        };
+        self.dispatch(calls);
+        self.dirty = true;
+        true
+    }
+
+    /// The key [`Self::key_at`] said came up.
+    pub fn key_up_at(&mut self, key: Key, code: KeyCode) {
+        let t = self.t();
+        let calls = self.rt.key_up_at(key, code, t);
+        self.dispatch(calls);
+        self.dirty = true;
     }
 
     /// Say that this host calls [`Self::key_up`] (see

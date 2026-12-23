@@ -27,7 +27,8 @@ use crate::surface::proto::{
     Binding, Catalog, ControlKind, EntryId, ParamAddr, ParamValue, Source, StreamFrame,
 };
 use crate::surface::runtime::{
-    Bounds, CurveRegistry, EngineCall, FitRegistry, Input, Key, Modifiers, Runtime, Surface, UiMark,
+    Bounds, CurveRegistry, EngineCall, FitRegistry, Input, Key, KeyCode, Modifiers, Runtime,
+    Surface, UiMark,
 };
 use kurbo::Affine;
 
@@ -427,11 +428,12 @@ impl Embed {
     }
 
     fn rebuild(&mut self) {
-        let values = self.runtime.values();
         let built = self.view.build(&BuildCtx::new(self.size, self.values()));
         let mut runtime =
             Runtime::new(built.surface, self.catalog.clone()).with_curves(self.curves.clone());
         *runtime.fits_mut() = self.fits.clone();
+        self.runtime.hand_over(&mut runtime);
+        let values = self.runtime.values();
         runtime.set_key_ups(self.key_ups);
         runtime.apply_values(values);
         for f in self.frames.values() {
@@ -814,6 +816,17 @@ impl Embed {
     /// A key went down (or repeats). Not handled when nothing here uses it.
     pub fn key(&mut self, key: Key, mods: Modifiers, t: f64) -> Handled {
         self.through(|rt| rt.key(key, mods, t))
+    }
+
+    /// [`Self::key`], from a host that knows the key cap (see
+    /// [`Runtime::key_at`]).
+    pub fn key_at(&mut self, key: Key, code: KeyCode, mods: Modifiers, t: f64) -> Handled {
+        self.through(|rt| rt.key_at(key, code, mods, t))
+    }
+
+    /// The key [`Self::key_at`] said came up.
+    pub fn key_up_at(&mut self, key: Key, code: KeyCode, t: f64) -> Handled {
+        self.through(|rt| Some(rt.key_up_at(key, code, t)))
     }
 
     /// Say that this host calls [`Self::key_up`] (see

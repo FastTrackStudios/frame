@@ -159,40 +159,16 @@ fn collect(control: &Control, [params, actions, streams, collections]: &mut [BTr
     // A curve's inputs and a handle's axes bind too (an EQ graph needs
     // every band's params).
     let mut extra: Vec<&Binding> = Vec::new();
-    // Rules, commands, conditions, zooms name params too.
-    if !matches!(
-        control.kind,
-        ControlKind::Curve { .. } | ControlKind::Handle { .. }
-    ) {
-        for addr in control.extra_params() {
-            params.insert(addr.0.clone());
-        }
+    // Curves' inputs, rules, commands, conditions and zooms name params too.
+    for addr in control.extra_params() {
+        params.insert(addr.0.clone());
+    }
+    for id in control.curve_inputs().filter_map(|i| i.source.feed()) {
+        streams.insert(id.0.clone());
     }
     match &control.kind {
-        ControlKind::Curve { inputs, .. } => {
-            for input in inputs {
-                match &input.source {
-                    InputSource::Param { addr } => {
-                        params.insert(addr.0.clone());
-                    }
-                    InputSource::Stream { id, .. } | InputSource::Feed { id } => {
-                        streams.insert(id.0.clone());
-                    }
-                    InputSource::Const { .. } => {}
-                }
-            }
-        }
-        ControlKind::Handle {
-            x,
-            y,
-            wheel,
-            x_map,
-            y_map,
-        } => {
+        ControlKind::Handle { x, y, wheel, .. } => {
             extra.extend(x.iter().chain(y).chain(wheel));
-            for addr in x_map.after.iter().chain(&y_map.after) {
-                params.insert(addr.0.clone());
-            }
         }
         _ => {}
     }
@@ -434,3 +410,70 @@ pub use store::*;
 
 mod codec;
 pub use codec::*;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use frame::surface::proto::{
+        Condition, CurveInput, CurveRef, Interact, KeyRule, ParamAddr, PlotRange, PlotStyle,
+    };
+
+    fn needs(c: &Control) -> [BTreeSet<String>; 4] {
+        let mut sets = Default::default();
+        collect(c, &mut sets);
+        sets
+    }
+
+    #[test]
+    fn a_curve_needs_what_it_fills_up_to() {
+        let mut c = Control::new(ControlKind::Curve {
+            provider: "eq.response".into(),
+            inputs: vec![CurveInput::feed("a", "eq/pre")],
+            series: None,
+            style: PlotStyle::Line,
+            x: frame::surface::proto::Axis::Linear { min: 0.0, max: 1.0 },
+            y: PlotRange::linear(-12.0, 12.0),
+        });
+        c.between = Some(CurveRef {
+            provider: None,
+            inputs: vec![
+                CurveInput::feed("a", "eq/post"),
+                CurveInput::param("b1_dyn_range", "eq/range"),
+            ],
+            series: None,
+        });
+        let [params, _, streams, _] = needs(&c);
+        assert!(params.contains("eq/range"));
+        assert!(streams.contains("eq/pre") && streams.contains("eq/post"));
+    }
+
+    #[test]
+    fn a_handle_needs_what_its_keys_and_conditions_name() {
+        let mut c =
+            Control::new(ControlKind::Handle {
+                x: None,
+                y: None,
+                wheel: None,
+                x_map: frame::surface::proto::HandleAxis::new(
+                    frame::surface::proto::Axis::Linear { min: 0.0, max: 1.0 },
+                ),
+                y_map: frame::surface::proto::HandleAxis::new(
+                    frame::surface::proto::Axis::Linear { min: 0.0, max: 1.0 },
+                ),
+            })
+            .interacting(Interact {
+                keys: vec![KeyRule {
+                    key: "b".into(),
+                    commands: Vec::new(),
+                    release: vec![frame::surface::proto::Command::Set {
+                        addr: ParamAddr::new("eq/solo"),
+                        value: 0.0,
+                    }],
+                }],
+                ..Interact::default()
+            });
+        c.show_if = Some(Condition::on("eq/shown"));
+        let [params, ..] = needs(&c);
+        assert!(params.contains("eq/solo") && params.contains("eq/shown"));
+    }
+}

@@ -769,6 +769,16 @@ pub fn fallen(level: f64, s: f64, decay: f64) -> f64 {
     }
 }
 
+/// A level as a tail takes it: one that is no number (an engine that divided
+/// by nothing) is silence, or it would ring for ever.
+pub(crate) fn heard(level: f64) -> f64 {
+    if level < f64::INFINITY {
+        level
+    } else {
+        f64::NEG_INFINITY
+    }
+}
+
 /// `spectrum.decay`: a spectrum's tail dying away, each frequency at its own
 /// rate. `held` is the loudest of the live level and what is left of every
 /// earlier one; `tail{k}` is where that will be `k` × `every` seconds later.
@@ -794,7 +804,7 @@ pub fn spectrum_decay(inputs: &CurveInputs) -> Vec<Series> {
             .ringing
             .as_ref()
             .and_then(|r| Some(fallen(r.levels.level(lo, f, hi)?, r.age, t)));
-        let now = live.level(lo, f, hi);
+        let now = live.level(lo, f, hi).map(heard);
         let held = now.map(|v| left.map_or(v, |l| v.max(l)));
         for (k, s) in out.iter_mut().enumerate() {
             let y = held.map_or(f64::NAN, |h| fallen(h, k as f64 * every, t).max(floor));

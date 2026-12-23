@@ -353,6 +353,28 @@ impl Cx<'_> {
         for dim in &d.dim {
             self.names(node, "dims", NodeId(dim.node));
         }
+        if let ControlKind::Canvas { x, y, .. } = &control.kind {
+            for (name, axis) in [("x", x), ("y", y)] {
+                let (lo, hi) = (axis.from_unit(0.0), axis.from_unit(1.0));
+                if !lo.is_finite() || !hi.is_finite() || lo == hi {
+                    self.push(
+                        Severity::Error,
+                        "draw-axis",
+                        node,
+                        format!("it is drawn on over an {name} axis from {lo} to {hi}"),
+                        format!("give {name} two different ends"),
+                    );
+                } else if lo > hi && d.fit.is_some() {
+                    self.push(
+                        Severity::Warning,
+                        "draw-axis",
+                        node,
+                        format!("its {name} axis runs backwards, from {lo} to {hi}: what is drawn upwards lowers the value"),
+                        format!("swap the ends of {name} unless that is meant"),
+                    );
+                }
+            }
+        }
         if let Some(f) = &d.fit {
             self.repeats(node, "fits into", NodeId(f.repeat));
             if !BUILTIN_FITS.iter().any(|(n, _)| *n == f.provider) {

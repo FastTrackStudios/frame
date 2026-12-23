@@ -190,3 +190,17 @@ fn the_feed_is_asked_for_and_lint_checks_it() {
     let found = errors(&eq_face(&c, &handle(), &panel(), ""), &eq_catalog()).join("\n");
     assert!(found.contains("PeakMarker"), "{found}");
 }
+
+#[test]
+fn the_marked_peak_is_part_of_what_is_shown() {
+    let mut ui = face();
+    feed(&mut ui, &BUMPS);
+    ui.hover(x_of(400.0), 290.0);
+    ui.wait(800.0);
+    ui.hover(x_of(1500.0) - 60.0, 250.0);
+    ui.wait(20.0);
+    let far = ui.rt.ui_mark();
+    let i = marker(&ui, 1500.0).unwrap();
+    ui.hover(i.1, i.2);
+    assert_ne!(ui.rt.ui_mark(), far, "a host that draws on change draws it");
+}

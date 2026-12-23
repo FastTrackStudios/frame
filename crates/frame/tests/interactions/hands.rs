@@ -383,6 +383,115 @@ fn lint_finds_a_menu_that_is_not_one_and_a_drag_without_travel() {
     assert_eq!(found.len(), 1, "{found:?}");
 }
 
+fn digit(ui_keys: &str) -> Ui {
+    let ui_keys = ui_keys.to_owned();
+    let mut ui = eq_with(|i| {
+        i.keys = vec![KeyRule {
+            key: ui_keys.clone(),
+            ..listen()
+        }];
+    });
+    ui.rt.set_key_ups(true);
+    let (x, y) = ui.middle("handle 1");
+    ui.click(x, y);
+    ui
+}
+
+#[test]
+fn a_key_comes_up_whatever_it_types_by_then() {
+    use frame::surface::runtime::KeyCode;
+    let shift = Modifiers {
+        fine: true,
+        ..Modifiers::default()
+    };
+    // The host knows no key caps: what comes up can only be the held one.
+    let mut ui = digit("1");
+    ui.key(Key::Char('1'));
+    near(ui.real("eq/b1_q"), 10.0, 1e-6);
+    ui.mods = shift;
+    ui.key(Key::Char('!')); // it repeats
+    up(&mut ui, Key::Char('!'));
+    near(ui.real("eq/b1_q"), 1.0, 1e-6);
+    // The next press is a press.
+    ui.mods = Modifiers::default();
+    ui.key(Key::Char('1'));
+    near(ui.real("eq/b1_q"), 10.0, 1e-6);
+    // Another key pressed and let go meanwhile is not it.
+    ui.key(Key::Char('2'));
+    up(&mut ui, Key::Char('2'));
+    near(ui.real("eq/b1_q"), 10.0, 1e-6);
+    up(&mut ui, Key::Char('1'));
+    near(ui.real("eq/b1_q"), 1.0, 1e-6);
+
+    // The host knows them.
+    let (one, two) = (KeyCode(2), KeyCode(3));
+    let none = Modifiers::default();
+    let mut at = |ui: &mut Ui, c: char, code, mods| {
+        let calls = ui.rt.key_at(Key::Char(c), code, mods, ui.t);
+        let taken = calls.is_some();
+        ui.echo(calls.unwrap_or_default());
+        taken
+    };
+    at(&mut ui, '1', one, none);
+    let sent = ui.calls.len();
+    assert!(at(&mut ui, '!', one, shift), "it repeats");
+    at(&mut ui, '@', two, shift);
+    let calls = ui.rt.key_up_at(Key::Char('@'), two, ui.t);
+    ui.echo(calls);
+    assert_eq!(ui.calls.len(), sent);
+    near(ui.real("eq/b1_q"), 10.0, 1e-6);
+    let calls = ui.rt.key_up_at(Key::Char('!'), one, ui.t);
+    ui.echo(calls);
+    near(ui.real("eq/b1_q"), 1.0, 1e-6);
+}
+
+#[test]
+fn the_lit_row_is_part_of_what_is_shown() {
+    let mut ui = small_ui(None, 20.0);
+    ui.click(70.0, 35.0);
+    ui.hover(70.0, 60.0);
+    let first = ui.rt.ui_mark();
+    ui.hover(70.0, 61.0);
+    assert_eq!(ui.rt.ui_mark(), first);
+    ui.hover(70.0, 80.0);
+    assert_ne!(ui.rt.ui_mark(), first);
+    let second = ui.rt.ui_mark();
+    ui.key(Key::Up);
+    assert_ne!(ui.rt.ui_mark(), second);
+}
+
+/// A catalog that changes under a live surface with a key down.
+#[test]
+fn a_live_surface_keeps_the_keys_that_are_down() {
+    use frame::live::LiveSurface;
+    let dir = std::env::temp_dir().join(format!("frame-keys-{}", uuid::Uuid::new_v4()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let (face, cat) = (dir.join("face.frame"), dir.join("catalog.json"));
+    let write = |c: &Catalog| std::fs::write(&cat, serde_json::to_string(c).unwrap()).unwrap();
+    std::fs::write(&face, small(None, 20.0)).unwrap();
+    write(&small_catalog());
+    let mut live = LiveSurface::open(&face, Some(cat.clone())).unwrap();
+    live.set_key_ups(true);
+    let none = Modifiers::default();
+    live.pointer_down(320.0, 120.0, none);
+    live.pointer_up();
+    assert!(live.key(Key::Space, none));
+    live.take_calls();
+    std::thread::sleep(std::time::Duration::from_millis(300));
+    let mut more = small_catalog();
+    more.params.push(toggle("fx/another"));
+    write(&more);
+    assert!(live.poll_reload(), "{:?}", live.error());
+    live.key_up(Key::Space);
+    let last = live.take_calls().pop();
+    assert!(
+        matches!(&last, Some(frame::surface::runtime::EngineCall::SetParam { addr, value, .. })
+            if addr.0 == "fx/hold" && *value == 0.0),
+        "{last:?}"
+    );
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
 /// An embedded strip: the host's own words for the same things.
 #[cfg(feature = "embed")]
 mod embedded {
@@ -456,5 +565,54 @@ mod embedded {
         e.pointer(Pointer::Move { x, y: y - 80.0 * k }, 120.0);
         near(real(&e, "fx/drive"), 0.22, 1e-6);
         e.pointer(Pointer::Up { x, y, button }, 130.0);
+    }
+
+    #[test]
+    fn a_new_size_keeps_the_keys_that_are_down() {
+        let mut h = handle();
+        h.interact.as_mut().unwrap().keys = vec![listen()];
+        let mut e = embed(&eq_face(&canvas(), &h, &panel(), ""), eq_catalog());
+        e.set_key_ups(true);
+        let button = Button::Left;
+        let mods = Modifiers::default();
+        let row = |e: &Embed| {
+            let rt = e.runtime();
+            let band = rt.instances().into_iter().find(|i| i.1 == 1).unwrap().2;
+            let handle = rt.surface().scene.node(band).unwrap().children[0];
+            let b = rt.hit_box(handle).unwrap();
+            let k = e.size().0 / W;
+            ((b.x + b.width / 2.0) * k, (b.y + b.height / 2.0) * k)
+        };
+        let (x, y) = row(&e);
+        e.pointer(Pointer::Down { x, y, button, mods }, 0.0);
+        e.pointer(Pointer::Up { x, y, button }, 10.0);
+        let q = real(&e, "eq/b1_q");
+        assert!(e.key(Key::Char('b'), mods, 20.0).handled);
+        near(real(&e, "eq/b1_q"), 10.0, 1e-6);
+        assert!(e.set_size(311.0, 200.0));
+        let done = e.key_up(Key::Char('b'), 60.0);
+        assert!(!done.calls.is_empty());
+        near(real(&e, "eq/b1_q"), 1.0, 1e-6);
+        let _ = q;
+    }
+
+    #[test]
+    fn a_new_size_ends_a_drag_and_keeps_a_button_down() {
+        let mut e = embed(&small(None, 20.0), small_catalog());
+        e.set_key_ups(true);
+        let button = Button::Left;
+        let mods = Modifiers::default();
+        let (x, y) = at(&e, 400.0, 320.0, 120.0);
+        let mut calls = e.pointer(Pointer::Down { x, y, button, mods }, 0.0).calls;
+        calls.extend(e.pointer(Pointer::Up { x, y, button }, 10.0).calls);
+        calls.extend(e.key(Key::Space, mods, 20.0).calls);
+        let (x, y) = at(&e, 400.0, 220.0, 120.0);
+        calls.extend(e.pointer(Pointer::Down { x, y, button, mods }, 30.0).calls);
+        e.set_size(311.0, 200.0);
+        calls.extend(e.poll(40.0));
+        assert_eq!(open_gestures(&calls), Vec::<String>::new());
+        near(real(&e, "fx/hold"), 1.0, 1e-9);
+        e.key_up(Key::Space, 60.0);
+        near(real(&e, "fx/hold"), 0.0, 1e-9);
     }
 }

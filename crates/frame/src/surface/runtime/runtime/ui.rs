@@ -118,6 +118,10 @@ pub(crate) struct Ui {
     pub menus: Vec<OpenMenu>,
     pub menu_press: Option<MenuPress>,
     pub held_keys: Vec<super::keys::HeldKey>,
+    /// Characters that are down and do nothing here.
+    pub loose_keys: Vec<char>,
+    /// Which key cap the key being routed is on, where the host says.
+    pub key_code: Option<super::keys::KeyCode>,
     pub edit: Option<Edit>,
     /// Keyboard target for plain keys (the last-pressed control).
     pub focus: Option<NodeId>,
@@ -151,13 +155,42 @@ pub(crate) struct Ui {
 pub const POPOVER_HOLD_MS: f64 = 2000.0;
 
 impl Ui {
+    /// A mark of the small things shown that no other part of
+    /// [`UiMark`](super::UiMark) says.
+    pub fn detail(&self) -> u64 {
+        use std::hash::{Hash as _, Hasher as _};
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        for m in &self.menus {
+            (m.node, m.active).hash(&mut h);
+        }
+        // In no order: what each says is added up.
+        let near = self.peaks.iter().filter_map(|(id, p)| {
+            let mut h = std::collections::hash_map::DefaultHasher::new();
+            (id, p.near?).hash(&mut h);
+            Some(h.finish())
+        });
+        near.fold(0u64, u64::wrapping_add).hash(&mut h);
+        if let Some(m) = &self.marquee {
+            (m.to.0.to_bits(), m.to.1.to_bits()).hash(&mut h);
+        }
+        self.outside.hash(&mut h);
+        if let Some(e) = &self.edit {
+            (e.node, e.caret, e.anchor).hash(&mut h);
+        }
+        h.finish()
+    }
+
     /// Forget what no longer exists (after a rebuild).
     pub fn retain(&mut self, alive: impl Fn(&NodeId) -> bool) {
         self.selected.retain(&alive);
         self.hover = self.hover.filter(&alive);
         self.focus = self.focus.filter(&alive);
         self.outside = None;
-        self.group = None;
+        // (One that lost a member was ended before.)
+        self.group = self
+            .group
+            .take()
+            .filter(|(g, starts)| alive(g) && starts.keys().all(&alive));
         self.marquee = None;
         self.menus.retain(|m| alive(&m.node));
         self.shown.retain(|id, _| alive(id));
@@ -1076,6 +1109,18 @@ impl Runtime {
                 continue;
             }
             done.push((*template, *n));
+        }
+        // What is in the hand and goes is let go first.
+        let goes = |id: &NodeId| {
+            self.expansion
+                .item_of(*id)
+                .is_some_and(|i| done.contains(&i))
+        };
+        let dragged = self.ui.group.iter().flat_map(|(_, s)| s.keys());
+        if self.captured.iter().chain(dragged).any(goes) {
+            calls.extend(self.end_drag(t));
+        }
+        for (template, n) in &done {
             let Some(addr) = self
                 .expansion
                 .templates
@@ -1091,12 +1136,6 @@ impl Runtime {
                 .item_of(*s)
                 .is_none_or(|i| !done.contains(&i))
         });
-        if self
-            .captured
-            .is_some_and(|c| self.expansion.item_of(c).is_some_and(|i| done.contains(&i)))
-        {
-            self.captured = None;
-        }
         self.update_active();
         calls
     }
@@ -1372,7 +1411,7 @@ impl Runtime {
         self.ui.pointer = Some((x, y));
         if let Some(p) = &mut self.ui.press
             && !p.moved
-            && (x - p.x).hypot(y - p.y) > CLICK_SLOP
+            && (x - p.x).hypot(y - p.y) > p.slop.max(CLICK_SLOP)
         {
             p.moved = true;
         }
@@ -1449,6 +1488,8 @@ impl Runtime {
         if let Some(c) = self.surface.controls.get(&id)
             && c.interact.as_ref().is_some_and(|i| i.removable)
             && matches!(c.kind, ControlKind::Handle { .. })
+            // A press that only reset it is not a drag.
+            && self.gestures.get(&id).is_some_and(Gesture::is_active)
         {
             let (lx, ly) = self.local(id, x, y);
             let area = self.handle_area(id);
@@ -1585,7 +1626,15 @@ impl Runtime {
             calls.extend(self.run(&cmds, item, Some(id), t));
             return calls;
         }
-        self.feed(id, Input::DoubleClick, t)
+        // The press began a drag of all that is selected; only this one is
+        // reset.
+        let mut calls = Vec::new();
+        if self.ui.group.is_some() {
+            calls = self.feed(id, Input::Cancel { t }, t);
+            self.ui.group = None;
+        }
+        calls.extend(self.feed(id, Input::DoubleClick, t));
+        calls
     }
 
     /// A handle's input with its interaction rules: wheel rules, drag
@@ -1668,7 +1717,16 @@ impl Runtime {
             .entry(id)
             .or_insert_with(|| Gesture::of(control))
             .point(input, uv, area);
-        let held = self.reach(control, input, uv.1, (area, mode), t, &mut calls);
+        let began = outputs.iter().any(|o| {
+            matches!(
+                o,
+                Output::SetXy {
+                    phase: EditPhase::Begin,
+                    ..
+                }
+            )
+        });
+        let held = self.reach(control, (input, began), uv.1, (area, mode), t, &mut calls);
         if let (true, Some(o)) = (matches!(input, Input::Tick { .. }), &follow) {
             outputs.push(*o);
         }
@@ -2137,8 +2195,9 @@ impl Runtime {
     pub fn key(&mut self, key: Key, mods: Modifiers, t: f64) -> Option<Vec<EngineCall>> {
         self.advance_ui(t);
         let calls = self.route_key(key, mods, t);
+        self.note_loose(key, mods.fine);
         self.advance_ui(t);
-        calls
+        calls.map(|c| self.with_owed(c))
     }
 
     fn route_key(&mut self, key: Key, mods: Modifiers, t: f64) -> Option<Vec<EngineCall>> {
@@ -2178,8 +2237,9 @@ impl Runtime {
             // A letter the selection's key rules name: for each selected item.
             Key::Char(c) if !mods.alt && !self.ui.selected.is_empty() => {
                 let mut calls = Vec::new();
-                let mut any = false;
                 let repeat = self.is_key_held(key);
+                // Told by its key cap, it may type something else by now.
+                let mut any = repeat && self.ui.key_code.is_some();
                 for s in self.ui.selected.clone() {
                     let Some(rule) = self
                         .surface
@@ -2206,7 +2266,7 @@ impl Runtime {
                         if repeat {
                             continue;
                         }
-                        self.hold_key(key, (s, item), &rule.release);
+                        self.hold_key(key, (s, item), &rule.release, mods.fine);
                     }
                     any = true;
                     calls.extend(self.run(&rule.commands, item, None, t));

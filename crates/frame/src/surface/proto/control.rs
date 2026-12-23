@@ -933,6 +933,7 @@ impl Control {
                 out.extend(shares.filter_map(|s| s.when.as_ref()).map(|c| &c.addr));
             }
             ControlKind::Repeat { used: Some(u), .. } => out.push(u),
+            ControlKind::Transition(t) => out.push(&t.when.addr),
             ControlKind::Canvas {
                 add: Some(rule), ..
             } => {
@@ -947,9 +948,7 @@ impl Control {
                     for c in &item.commands {
                         cmd(c, &mut out);
                     }
-                    if let Some(c) = &item.checked {
-                        out.push(&c.addr);
-                    }
+                    out.extend(item.checked.iter().chain(&item.enabled).map(|c| &c.addr));
                 }
             }
             _ => {}
@@ -968,14 +967,20 @@ impl Control {
                     }
                 }
             }
-            for c in i
-                .double_click
-                .iter()
-                .chain(&i.press)
-                .chain(i.keys.iter().flat_map(|k| &k.commands))
-            {
+            for c in i.double_click.iter().chain(&i.press).chain(
+                i.keys
+                    .iter()
+                    .flat_map(|k| k.commands.iter().chain(&k.release)),
+            ) {
                 cmd(c, &mut out);
             }
+            out.extend(
+                i.drag
+                    .iter()
+                    .filter_map(|r| r.when.as_ref())
+                    .map(|c| &c.addr),
+            );
+            out.extend(i.add.iter().flat_map(|a| &a.set).map(|a| &a.addr));
         }
         if let Some(c) = &self.show_if {
             out.push(&c.addr);
@@ -983,6 +988,7 @@ impl Control {
         if let Some(p) = &self.peaks {
             out.extend(p.when.iter().map(|c| &c.addr));
             out.extend(p.set.iter().map(|a| &a.addr));
+            out.extend(p.range.iter().map(|r| &r.param));
         }
         if let Some(d) = &self.draw {
             out.extend(d.when.iter().map(|c| &c.addr));

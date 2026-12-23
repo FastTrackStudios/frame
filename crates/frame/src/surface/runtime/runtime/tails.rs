@@ -8,7 +8,7 @@ use std::sync::Arc;
 use crate::document::proto::ShaderInputSource;
 use crate::surface::proto::{Axis, ControlKind, CurveInput, EntryId, InputSource};
 use crate::surface::runtime::curves::{
-    CurveInputs, FeedValues, Ringing, TAIL_FLOOR, decay_seconds, fallen,
+    CurveInputs, FeedValues, Ringing, TAIL_FLOOR, decay_seconds, fallen, heard,
 };
 
 use super::{Runtime, hash_sources};
@@ -119,13 +119,14 @@ impl Runtime {
             };
             let same = was.values.len() == n;
             let levels = new.values.iter().enumerate().map(|(i, v)| {
+                let v = heard(*v);
                 let f = middle(band, i, n);
                 let old = if same {
                     Some(was.values[i])
                 } else {
                     was.level(f, f, f)
                 };
-                old.map_or(*v, |l| v.max(fallen(l, s, decay.at(f))))
+                old.map_or(v, |l| v.max(fallen(l, s, decay.at(f))))
             });
             tail.levels = Arc::new(levels.collect());
             tail.at = t.max(tail.at);
@@ -188,7 +189,7 @@ impl Runtime {
             .zip(live.values.iter())
             .enumerate()
             .map(|(i, (level, live))| {
-                let above = level - live.max(floor);
+                let above = level - heard(*live).max(floor);
                 if above > 0.0 {
                     above * decay.at(middle(band, i, n)) / 60.0
                 } else {

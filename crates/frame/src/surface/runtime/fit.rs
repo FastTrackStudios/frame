@@ -168,9 +168,17 @@ struct Target {
 }
 
 impl Target {
-    /// The path read at the grid's frequencies.
-    fn new(i: &FitInputs<'_>) -> Self {
+    /// The path read at the grid's frequencies. `None` over axes that say
+    /// nothing: a side that is no number, or no room between the two.
+    fn new(i: &FitInputs<'_>) -> Option<Self> {
         let rate = i.or("sample_rate", 48_000.0);
+        let ends = [i.x.from_unit(0.0), i.x.from_unit(1.0)];
+        let sides = [i.y.from_unit(0.0), i.y.from_unit(1.0)];
+        let numbers = ends.iter().chain(&sides).all(|v| v.is_finite())
+            && i.path.iter().all(|p| p.x.is_finite() && p.y.is_finite());
+        if !numbers || rate <= 0.0 || ends[0] <= 0.0 || ends[1] <= ends[0] || sides[0] == sides[1] {
+            return None;
+        }
         let top = rate * 0.49;
         let hz: Vec<f64> = (0..GRID)
             .map(|k| i.x.from_unit(k as f64 / (GRID - 1) as f64).min(top))
@@ -193,7 +201,7 @@ impl Target {
         let half = 0.5 / (GRID - 1) as f64;
         let (u0, u1) = (i.x.to_unit(first) - half, i.x.to_unit(last) + half);
         let drawn = |f: f64| (u0..=u1).contains(&i.x.to_unit(f));
-        Self {
+        Some(Self {
             db: hz
                 .iter()
                 .map(|f| if drawn(*f) { at(*f) } else { 0.0 })
@@ -202,11 +210,12 @@ impl Target {
                 .iter()
                 .map(|f| if drawn(*f) { 1.0 } else { UNDRAWN })
                 .collect(),
-            floor: i.y.from_unit(0.0),
-            ceiling: i.y.from_unit(1.0),
+            // A canvas may be drawn with its low side up.
+            floor: sides[0].min(sides[1]),
+            ceiling: sides[0].max(sides[1]),
             hz,
             rate,
-        }
+        })
     }
 
     fn response(&self, b: &mut Band) {
@@ -344,7 +353,9 @@ pub fn eq_bands(i: &FitInputs<'_>) -> Vec<FitItem> {
     if i.path.len() < 2 {
         return Vec::new();
     }
-    let target = Target::new(i);
+    let Some(target) = Target::new(i) else {
+        return Vec::new();
+    };
     let tolerance = i.or("tolerance", 0.5).max(0.05);
     let mut bands: Vec<Band> = Vec::new();
     let mut sum = vec![0.0; GRID];

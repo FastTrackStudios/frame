@@ -581,7 +581,7 @@ impl ApplicationHandler for App {
             } => self.player.context_release(t),
             WindowEvent::KeyboardInput { event, .. } if event.state == ElementState::Released => {
                 if let Some(key) = input::key(&event.logical_key) {
-                    self.player.key_up(key, t);
+                    self.player.key_up(key, input::code(&event.physical_key), t);
                 }
             }
             WindowEvent::Ime(Ime::Commit(text)) => {
@@ -596,7 +596,8 @@ impl ApplicationHandler for App {
                     .filter(|k| !matches!(k, frame::surface::runtime::Key::Char(_)) || mods.alt);
                 match key {
                     Some(k) => {
-                        self.player.key(k, mods, t);
+                        self.player
+                            .key(k, input::code(&event.physical_key), mods, t);
                     }
                     None => {
                         if let Some(text) = &event.text {
@@ -607,8 +608,9 @@ impl ApplicationHandler for App {
             }
             WindowEvent::KeyboardInput { event, .. } if event.state == ElementState::Pressed => {
                 let shift = self.modifiers.shift_key();
+                let code = input::code(&event.physical_key);
                 let taken = |k: &WinitKey, p: &mut crate::player::Player| {
-                    input::key(k).is_some_and(|key| p.key(key, mods, t))
+                    input::key(k).is_some_and(|key| p.key(key, code, mods, t))
                 };
                 if event.logical_key == WinitKey::Named(NamedKey::Escape) {
                     // Escape closes a menu or clears the selection first.
@@ -623,7 +625,7 @@ impl ApplicationHandler for App {
                 } else if event.logical_key == WinitKey::Character("[".into()) {
                     self.show(-1);
                 } else if let Some(key) = input::key(&event.logical_key) {
-                    self.player.key(key, mods, t);
+                    self.player.key(key, code, mods, t);
                 }
                 // IME follows text editing (a click into a name field).
                 if let Some(g) = &self.gpu {

@@ -35,6 +35,14 @@ struct CurveCache {
     evaluations: u64,
 }
 
+impl CurveCache {
+    /// The providers changed: nothing kept is theirs.
+    fn forget(&mut self) {
+        self.results.clear();
+        self.live.clear();
+    }
+}
+
 /// Cache entries kept before the cache starts over (a drag produces one
 /// per distinct value; old ones are never asked for again).
 const CURVE_CACHE_MAX: usize = 512;
@@ -43,6 +51,7 @@ const CURVE_CACHE_MAX: usize = 512;
 mod swap;
 // Motion: `Node::motion` animations, run on the render copy.
 mod keys;
+pub use keys::KeyCode;
 mod motion;
 // Dynamic collections: repeat templates and context subtrees.
 pub mod repeat;
@@ -63,6 +72,7 @@ mod ramp;
 mod transition;
 mod zoom;
 // Shader nodes' live inputs.
+mod hand_over;
 mod shader_inputs;
 mod tails;
 
@@ -197,6 +207,8 @@ pub struct Runtime {
     tails: Option<Vec<tails::Tail>>,
     /// The host says when keys come up.
     key_ups: bool,
+    /// Calls from when no one could be told ([`Self::hand_over`]).
+    owed: Vec<EngineCall>,
 }
 
 /// See [`Runtime::ui_mark`].
@@ -205,7 +217,9 @@ pub struct UiMark {
     hover: Option<NodeId>,
     active: Option<(NodeId, u32)>,
     selected: Option<NodeId>,
-    menus: usize,
+    /// Which menus are open and which rows are lit, the marked peak, the
+    /// rubber band, the caret.
+    detail: u64,
     transitioning: bool,
 }
 
@@ -280,6 +294,7 @@ impl Runtime {
             transitions,
             tails: None,
             key_ups: false,
+            owed: Vec::new(),
         }
     }
 
@@ -315,7 +330,7 @@ impl Runtime {
             hover: self.ui.hover,
             active: self.ui.active,
             selected: self.ui.selected.last().copied(),
-            menus: self.ui.menus.len(),
+            detail: self.ui.detail(),
             transitioning: self.transitioning(),
         }
     }
@@ -339,14 +354,14 @@ impl Runtime {
     pub fn with_curves(mut self, curves: CurveRegistry) -> Self {
         self.curves = curves;
         self.tails = None;
-        self.cache().results.clear();
+        self.cache().forget();
         self
     }
 
     /// The curve providers, to register an engine's own (overriding a
     /// builtin of the same name).
     pub fn curves_mut(&mut self) -> &mut CurveRegistry {
-        self.cache().results.clear();
+        self.cache().forget();
         self.tails = None;
         &mut self.curves
     }
@@ -1215,7 +1230,7 @@ impl Runtime {
         self.advance_ui(t);
         let calls = self.route_pointer(input, t);
         self.advance_ui(t);
-        calls
+        self.with_owed(calls)
     }
 
     fn route_pointer(&mut self, input: Input, t: f64) -> Vec<EngineCall> {
@@ -1302,10 +1317,10 @@ impl Runtime {
         self.advance_ui(t);
         // First what the held control does with the time, so what is flushed
         // is its latest.
-        let mut calls = match self.captured {
-            Some(id) => self.feed(id, Input::Tick { t }, t),
-            None => Vec::new(),
-        };
+        let mut calls = std::mem::take(&mut self.owed);
+        if let Some(id) = self.captured {
+            calls.extend(self.feed(id, Input::Tick { t }, t));
+        }
         calls.extend(self.tick_held(t));
         calls.extend(
             self.coalescer
@@ -1737,6 +1752,7 @@ impl Runtime {
     #[must_use]
     pub fn animating(&self) -> bool {
         self.captured.is_some()
+            || !self.owed.is_empty()
             || !self.meters.is_empty()
             || !self.histories.is_empty()
             || self.motion_animating()

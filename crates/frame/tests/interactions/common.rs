@@ -370,6 +370,28 @@ pub fn origin(s: &Scene, id: NodeId) -> (f64, f64) {
     (x, y)
 }
 
+/// The params a gesture has begun and not ended, by what the host was told:
+/// `Change` comes only in between.
+pub fn open_gestures(calls: &[EngineCall]) -> Vec<String> {
+    let mut open: Vec<String> = Vec::new();
+    for c in calls {
+        let EngineCall::SetParam { addr, phase, .. } = c else {
+            continue;
+        };
+        let at = open.iter().position(|a| *a == addr.0);
+        match (phase, at) {
+            (EditPhase::Begin, None) => open.push(addr.0.clone()),
+            (EditPhase::Begin, Some(_)) => panic!("{} begins twice", addr.0),
+            (EditPhase::Change, None) => panic!("{} changes outside a gesture", addr.0),
+            (EditPhase::End, Some(i)) => {
+                open.remove(i);
+            }
+            _ => {}
+        }
+    }
+    open
+}
+
 pub fn near(a: f64, b: f64, tol: f64) {
     assert!((a - b).abs() <= tol, "{a} is not {b} (± {tol})");
 }

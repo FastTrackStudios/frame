@@ -306,6 +306,10 @@ impl Font {
         }
         let ascent = self.ascent_of(spec, size);
         if let Ok(mut ascents) = self.ascents.lock() {
+            // A size on its way (a zoom) asks for a new one every frame.
+            if ascents.len() >= LINES_CAP {
+                ascents.clear();
+            }
             ascents.insert(key, ascent);
         }
         ascent
@@ -419,5 +423,21 @@ impl Font {
             cache.insert(key, path.clone());
         }
         Some(path)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ascents_are_kept_and_not_for_ever() {
+        let font = Font::default();
+        let spec = FontSpec::default();
+        for i in 0..LINES_CAP * 2 + 10 {
+            let size = 8.0 + i as f64 * 1e-3;
+            assert_eq!(font.ascent_cached(&spec, size), font.ascent_of(&spec, size));
+        }
+        assert!(font.ascents.lock().unwrap().len() <= LINES_CAP);
     }
 }

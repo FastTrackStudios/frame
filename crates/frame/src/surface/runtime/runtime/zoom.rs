@@ -136,7 +136,7 @@ impl Runtime {
     pub(super) fn reach(
         &mut self,
         control: &Control,
-        input: Input,
+        (input, began): (Input, bool),
         v: f64,
         (area, mode): (Bounds, DragMode),
         t: f64,
@@ -145,6 +145,9 @@ impl Runtime {
         let (z, grow) = self.growing(control)?;
         let span = self.zoom_span(control)?;
         match input {
+            // A press that resets, or does nothing, holds nothing.
+            Input::Down { .. } if !began => self.ui.reach = None,
+            Input::DoubleClick => self.ui.reach = None,
             Input::Down { y, .. } => {
                 self.ui.reach = Some(Reach {
                     last_y: y,

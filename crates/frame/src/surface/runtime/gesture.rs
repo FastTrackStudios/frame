@@ -178,6 +178,13 @@ impl Gesture {
         }
     }
 
+    /// Take on `control`'s feel, whatever is in the hand.
+    pub fn feel_as(&mut self, control: &Control) {
+        let new = Self::of(control);
+        self.fine = new.fine;
+        self.sweep = new.sweep;
+    }
+
     fn scale(&self, mods: Modifiers) -> f64 {
         if mods.fine { self.fine } else { 1.0 }
     }
@@ -243,7 +250,10 @@ impl Gesture {
             phase,
         };
         match (input, self.drag) {
-            (Input::Down { mods, .. }, _) if mods.alt => vec![Output::Reset],
+            (Input::Down { mods, .. }, _) if mods.alt => {
+                self.drag = Drag::Idle;
+                vec![Output::Reset]
+            }
             (Input::Down { x, y, .. }, _) => {
                 self.drag = Drag::Point {
                     last_x: x,
@@ -335,7 +345,10 @@ impl Gesture {
     /// (capture) and ends only on release/cancel.
     fn knob(&mut self, input: Input, position: f64) -> Vec<Output> {
         match (input, self.drag) {
-            (Input::Down { mods, .. }, _) if mods.alt => vec![Output::Reset],
+            (Input::Down { mods, .. }, _) if mods.alt => {
+                self.drag = Drag::Idle;
+                vec![Output::Reset]
+            }
             (Input::Down { x, y, t, .. }, _) => {
                 self.pace = (t, 0.0);
                 self.drag = Drag::Dragging {
@@ -404,7 +417,10 @@ impl Gesture {
         }
         .max(1.0);
         match (input, self.drag) {
-            (Input::Down { mods, .. }, _) if mods.alt => vec![Output::Reset],
+            (Input::Down { mods, .. }, _) if mods.alt => {
+                self.drag = Drag::Idle;
+                vec![Output::Reset]
+            }
             (Input::Down { x, y, .. }, _) => {
                 self.drag = Drag::Dragging {
                     last_x: x,

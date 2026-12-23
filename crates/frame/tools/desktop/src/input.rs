@@ -1,9 +1,9 @@
 //! Window ↔ surface geometry and winit → surface input mapping. Pure, so
 //! the host-specific half of the interaction contract is unit-tested.
 
-use frame::surface::runtime::{Bounds, Key, Modifiers};
+use frame::surface::runtime::{Bounds, Key, KeyCode, Modifiers};
 use winit::event::MouseScrollDelta;
-use winit::keyboard::{Key as WinitKey, ModifiersState, NamedKey};
+use winit::keyboard::{Key as WinitKey, ModifiersState, NamedKey, PhysicalKey};
 
 /// Fit-to-window transform: the surface's content box scaled uniformly to
 /// fill the window's physical pixels, centered (letterboxed). Rendering in
@@ -49,6 +49,15 @@ impl View {
     #[must_use]
     pub fn affine(&self) -> kurbo::Affine {
         kurbo::Affine::new([self.scale, 0.0, 0.0, self.scale, self.tx, self.ty])
+    }
+}
+
+/// Which key cap it was, whatever it types.
+#[must_use]
+pub fn code(key: &PhysicalKey) -> Option<KeyCode> {
+    match key {
+        PhysicalKey::Code(c) => Some(KeyCode(*c as u32)),
+        PhysicalKey::Unidentified(_) => None,
     }
 }
 

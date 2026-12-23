@@ -360,3 +360,76 @@ fn lint_says_what_a_rule_is_missing() {
         "{bad}"
     );
 }
+
+#[test]
+fn bands_are_fitted_on_an_upside_down_canvas_too() {
+    let mut c = canvas().slot(SlotRole::Trace, PEN);
+    c.zoom = None;
+    if let ControlKind::Canvas { y, .. } = &mut c.kind {
+        *y = Axis::Linear {
+            min: 12.0,
+            max: -12.0,
+        };
+    }
+    c.draw = Some(to_bands());
+    let pen = el("Vector", PEN, "name=\"pen\" w=800 h=300", None, "");
+    let back = el("Frame", BACK, "name=\"back\" w=9 h=9", None, "");
+    let m = eq_face(&c, &handle(), &panel(), &(pen + &back));
+    assert_eq!(errors(&m, &catalog()), Vec::<String>::new());
+    let scene = frame::document::text::parse(&m, Default::default()).unwrap();
+    let said = frame::design::lint::lint(&scene, &catalog(), &Default::default());
+    assert!(
+        said.iter().any(|i| i.rule == "draw-axis"),
+        "it is told that up is down"
+    );
+    let mut ui = Ui::new(&m, catalog());
+    ui.set("eq/drawing", 1.0);
+    ui.press(200.0, 150.0);
+    for i in 0..=40 {
+        let u = f64::from(i) / 40.0;
+        ui.hover(200.0 + 400.0 * u, 150.0 - 75.0 * (u * 3.14159).sin());
+        ui.wait(8.0);
+    }
+    ui.release();
+    near(ui.real("eq/b1_used"), 1.0, 1e-9);
+    assert!(ui.real("eq/b1_gain") < -3.0, "drawn upwards it is a cut");
+}
+
+#[test]
+fn a_canvas_without_height_is_an_error_and_fits_nothing() {
+    use frame::surface::runtime::{FitInputs, FitRegistry};
+    let mut c = canvas();
+    c.zoom = None;
+    if let ControlKind::Canvas { y, .. } = &mut c.kind {
+        *y = Axis::Linear { min: 3.0, max: 3.0 };
+    }
+    c.draw = Some(to_bands());
+    let back = el("Frame", BACK, "name=\"back\" w=9 h=9", None, "");
+    let found = errors(&eq_face(&c, &handle(), &panel(), &back), &catalog()).join("\n");
+    assert!(found.contains("y axis from 3 to 3"), "{found}");
+
+    let path = [(100.0, 1.0), (1000.0, 5.0), (9000.0, 1.0)].map(|(x, y)| PathPoint { x, y });
+    let fit = |x: Axis, y: Axis, path: &[PathPoint]| {
+        let values = Default::default();
+        let i = FitInputs {
+            path,
+            x: &x,
+            y: &y,
+            max: 4,
+            values: &values,
+        };
+        FitRegistry::builtin().fit("eq.bands", &i).unwrap().len()
+    };
+    assert!(fit(hz(), db(12.0), &path) > 0);
+    for bad in [f64::NAN, f64::INFINITY] {
+        assert_eq!(fit(hz(), db(bad), &path), 0);
+        let mut p = path;
+        p[1].y = bad;
+        assert_eq!(fit(hz(), db(12.0), &p), 0);
+    }
+    let backwards = Axis::Log {
+        f_min: 20_000.0,
+        f_max: 20.0,
+    };
+    assert_eq!(fit(backwards, db(12.0), &path), 0);
+}

@@ -4,6 +4,7 @@
 mod between;
 mod common;
 mod draw;
+mod ends;
 mod feeds;
 mod hands;
 mod peaks;

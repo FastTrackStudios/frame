@@ -262,3 +262,32 @@ fn an_arc_starts_at_a_value_a_choice_steps_back_and_motions_know_their_item() {
     near(find(&s, "lamp 1").unwrap().opacity, 1.0, 1e-6);
     near(find(&s, "lamp 2").unwrap().opacity, 0.0, 1e-6);
 }
+
+#[test]
+fn every_press_is_a_click_or_a_drag() {
+    // Clicked, the band goes to 9 dB; past 10 px it is dragged.
+    let mut ui = face(
+        |c| {
+            let i = c.interact.as_mut().unwrap();
+            i.slop = 10.0;
+            i.press = vec![Command::Set {
+                addr: ParamAddr::new("eq/b{n}_gain"),
+                value: 9.0,
+            }];
+        },
+        "",
+    );
+    for (travel, clicked) in [(0.0, true), (6.0, true), (9.5, true), (12.0, false)] {
+        ui.band(1, 632.0, 0.0);
+        ui.wait(500.0);
+        let (x, y) = ui.middle("handle 1");
+        let f = ui.real("eq/b1_freq");
+        ui.press(x, y);
+        ui.hover(x + travel, y);
+        ui.hover(x + travel, y);
+        ui.release();
+        let moved = (ui.real("eq/b1_freq") - f).abs() > 1e-6;
+        assert_eq!(ui.real("eq/b1_gain") > 8.9, clicked, "{travel} px");
+        assert!(clicked != moved || travel == 12.0);
+    }
+}

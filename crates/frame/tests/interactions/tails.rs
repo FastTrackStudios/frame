@@ -195,3 +195,23 @@ fn a_tail_without_its_spectrum_is_an_error() {
     let found = errors(&m, &catalog()).join("\n");
     assert!(found.contains("no input `spectrum`"), "{found}");
 }
+
+#[test]
+fn a_level_that_is_no_number_does_not_ring() {
+    let mut ui = Ui::new(&markup(&by_feed()), catalog());
+    feed(&mut ui, "eq/decay", rates);
+    for bad in [f64::INFINITY, f64::NAN] {
+        feed(&mut ui, "eq/spectrum", |u| {
+            if (0.19..0.21).contains(&u) {
+                bad
+            } else {
+                -10.0
+            }
+        });
+        ui.wait(16.0);
+        feed(&mut ui, "eq/spectrum", |_| -90.0);
+        ui.wait(1000.0);
+        near(level(&ui.frame(), "held", 0.2), -90.0, 0.1);
+        assert!(!ui.rt.transitioning());
+    }
+}
