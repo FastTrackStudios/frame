@@ -26,7 +26,7 @@ use std::collections::BTreeSet;
 
 use facet::Facet;
 use frame::document::proto::{Asset, Scene};
-use frame::surface::proto::{Binding, Catalog, Control, ControlKind, InputSource, Source};
+use frame::surface::proto::{Binding, Catalog, Control, ControlKind, Source};
 use serde::{Deserialize, Serialize};
 
 /// A surface's id in a library: its path under the library root without
@@ -166,11 +166,8 @@ fn collect(control: &Control, [params, actions, streams, collections]: &mut [BTr
     for id in control.curve_inputs().filter_map(|i| i.source.feed()) {
         streams.insert(id.0.clone());
     }
-    match &control.kind {
-        ControlKind::Handle { x, y, wheel, .. } => {
-            extra.extend(x.iter().chain(y).chain(wheel));
-        }
-        _ => {}
+    if let ControlKind::Handle { x, y, wheel, .. } = &control.kind {
+        extra.extend(x.iter().chain(y).chain(wheel));
     }
     if let Some(action) = control.draw.as_ref().and_then(|d| d.action.as_ref()) {
         actions.insert(action.0.clone());

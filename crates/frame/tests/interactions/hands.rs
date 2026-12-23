@@ -426,7 +426,7 @@ fn a_key_comes_up_whatever_it_types_by_then() {
     // The host knows them.
     let (one, two) = (KeyCode(2), KeyCode(3));
     let none = Modifiers::default();
-    let mut at = |ui: &mut Ui, c: char, code, mods| {
+    let at = |ui: &mut Ui, c: char, code, mods| {
         let calls = ui.rt.key_at(Key::Char(c), code, mods, ui.t);
         let taken = calls.is_some();
         ui.echo(calls.unwrap_or_default());

@@ -387,7 +387,10 @@ fn bands_are_fitted_on_an_upside_down_canvas_too() {
     ui.press(200.0, 150.0);
     for i in 0..=40 {
         let u = f64::from(i) / 40.0;
-        ui.hover(200.0 + 400.0 * u, 150.0 - 75.0 * (u * 3.14159).sin());
+        ui.hover(
+            200.0 + 400.0 * u,
+            150.0 - 75.0 * (u * std::f64::consts::PI).sin(),
+        );
         ui.wait(8.0);
     }
     ui.release();
