@@ -132,7 +132,8 @@ impl Runtime {
     }
 
     /// Follow the pointer with a handle whose range grows. Returns the
-    /// height it is held at (unit, not clamped); `None` for any other drag.
+    /// height it is held at (unit, not clamped); `None` for any other drag,
+    /// and for a mode that leaves the height alone.
     pub(super) fn reach(
         &mut self,
         control: &Control,
@@ -144,6 +145,7 @@ impl Runtime {
     ) -> Option<f64> {
         let (z, grow) = self.growing(control)?;
         let span = self.zoom_span(control)?;
+        let lifts = matches!(mode, DragMode::Free | DragMode::YOnly);
         match input {
             // A press that resets, or does nothing, holds nothing.
             Input::Down { .. } if !began => self.ui.reach = None,
@@ -161,7 +163,7 @@ impl Runtime {
             Input::Move { y, mods, .. } => {
                 let r = self.ui.reach.as_mut()?;
                 let k = super::ui::fine_scale(control, mods);
-                if matches!(mode, DragMode::Free | DragMode::YOnly) {
+                if lifts {
                     r.v -= (y - r.last_y) / area.height.max(1.0) * k;
                 } else {
                     r.v = v;
@@ -180,6 +182,7 @@ impl Runtime {
             r.next = out + grow.margin;
             r.grew = false;
         } else if !r.grew
+            && lifts
             && out > r.next
             && matches!(input, Input::Move { .. })
             && let Some(i) = self.wider(z)
@@ -191,7 +194,7 @@ impl Runtime {
         }
         r.set_in = self.zoom_span(control).unwrap_or(span);
         self.ui.reach = Some(r);
-        Some(r.v)
+        lifts.then_some(r.v)
     }
 
     /// The range moved under a held handle: its value follows.

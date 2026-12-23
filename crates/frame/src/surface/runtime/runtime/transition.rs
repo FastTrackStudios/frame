@@ -2,12 +2,13 @@
 //! ([`Transition`]): a panel shrinking into the chip that stands for it,
 //! a card growing into a page, the rest fading around it.
 
-use crate::document::proto::{NodeId, Prop, Scene, Transform};
+use crate::document::proto::{NodeId, Prop, Transform};
 use crate::surface::proto::{Control, ControlKind, Transition};
 
 use super::Runtime;
 use super::draw::set;
 use super::ramp::Ramp;
+use super::shown::Drawn;
 
 impl Transition {
     /// How long all of it takes, ms.
@@ -130,14 +131,14 @@ impl Runtime {
     }
 
     /// Draw them where they are.
-    pub(super) fn draw_transitions(&self, scene: &mut Scene) {
+    pub(super) fn draw_transitions(&self, scene: &mut Drawn) {
         for (id, tr) in self.each_transition() {
             let at = self.along(id, tr);
             let k = tr.easing.at(progress(at, tr.delay_ms, tr.ms));
             if k != 0.0
                 && let Some(t) = tr.into.and_then(|to| self.toward(id, NodeId(to), k, tr))
             {
-                let _ = scene.transact([set(id, Prop::Transform(t))]);
+                scene.transact([set(id, Prop::Transform(t))]);
             }
             for f in &tr.fade {
                 let o = f.from + (f.to - f.from) * progress(at, f.delay_ms, f.ms);
@@ -150,7 +151,7 @@ impl Runtime {
                 } else {
                     Prop::Opacity(n.opacity * o)
                 };
-                let _ = scene.transact([set(node, op)]);
+                scene.transact([set(node, op)]);
             }
         }
     }

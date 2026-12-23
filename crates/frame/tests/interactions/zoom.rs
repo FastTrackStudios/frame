@@ -143,3 +143,50 @@ fn without_it_the_edge_is_the_edge() {
     ui.release();
     near(ui.real("eq/b1_used"), 0.0, 1e-9);
 }
+
+#[test]
+fn a_drag_that_turns_the_wheels_value_does_so_where_the_range_grows() {
+    const COMMAND: Chord = Chord {
+        command: true,
+        ..Chord::NONE
+    };
+    let turned = |grows: bool| {
+        let (mut c, mut h) = (canvas(), handle());
+        let z = if grows { growing() } else { zoom() };
+        c.zoom = Some(z.clone());
+        h.zoom = Some(z);
+        if let ControlKind::Handle { wheel, .. } = &mut h.kind {
+            *wheel = Some(Binding::param("eq/b{n}_q"));
+        }
+        let rule = DragRule {
+            chord: COMMAND,
+            mode: DragMode::Wheel { per_px: 0.005 },
+            when: None,
+        };
+        h.interact.as_mut().unwrap().drag = vec![rule];
+        let mut ui = Ui::new(&eq_face(&c, &h, &panel(), ""), eq_catalog());
+        ui.band(1, 632.0, 6.0);
+        ui.set("eq/b1_q", 1.0);
+        ui.wait(16.0);
+        let (x, y) = ui.middle("handle 1");
+        ui.mods.alt = true;
+        ui.press(x, y);
+        ui.drag_to(x, y - 60.0, 6);
+        let up = ui.real("eq/b1_q");
+        assert!(up > 1.5, "Q is {up}");
+        // Far off the edge it still turns, and the range stays.
+        ui.drag_to(x, -40.0, 6);
+        assert!(ui.real("eq/b1_q") > up);
+        near(ui.real("eq/range"), 2.0, 1e-9);
+        ui.wait(300.0);
+        near(ui.real("eq/b1_gain"), 6.0, 1e-6);
+        near(ui.real("eq/b1_freq"), 632.0, 1e-3);
+        // The keys let go in mid-drag: from here on it moves as any other.
+        ui.mods.alt = false;
+        ui.drag_to(x, -30.0, 2);
+        ui.release();
+        assert_eq!(open_gestures(&ui.calls), Vec::<String>::new());
+        up
+    };
+    near(turned(true), turned(false), 1e-6);
+}

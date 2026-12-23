@@ -316,8 +316,14 @@ impl Ui {
         }
     }
 
+    /// What is drawn now, which is the same made anew or from the last one.
     pub fn frame(&self) -> Scene {
-        self.rt.frame(self.t)
+        let page = self.rt.surface().scene.pages()[0];
+        let drawn = self.rt.draw(self.t, page, &[]);
+        let anew = self.rt.frame(self.t);
+        assert!(*drawn == anew, "a frame depends on the one before it");
+        self.rt.keep(drawn);
+        anew
     }
 
     /// Band `n`'s copy of a node of its template.

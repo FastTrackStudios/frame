@@ -28,7 +28,7 @@ pub(crate) fn blend(shapes: &[String], v: f64) -> Option<String> {
         out.push_str(word);
         if let (Some(x), Some(y)) = (a.1.get(k), b.1.get(k)) {
             let n = x + (y - x) * f;
-            out.push_str(&format!("{n:.3}"));
+            super::digits::number(&mut out, n, 3);
         }
     }
     Some(out)

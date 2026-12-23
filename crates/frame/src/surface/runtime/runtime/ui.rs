@@ -113,6 +113,8 @@ pub(crate) struct Ui {
     pub outside: Option<NodeId>,
     /// The last vertical unit a resonance (wheel-mode) drag saw.
     pub wheel_drag: Option<f64>,
+    /// What that drag turns, once it has begun to.
+    pub turning: Option<Binding>,
     /// The drag mode the last move chose (a release keeps it).
     pub drag_mode: Option<DragMode>,
     pub menus: Vec<OpenMenu>,
@@ -630,21 +632,9 @@ impl Runtime {
     /// [`POPOVER_HOLD_MS`] after the pointer leaves it.
     pub(crate) fn track_docked(&mut self, at: Option<(f64, f64)>, t: f64) {
         self.ui.clock = t;
-        let docked: Vec<NodeId> = self
-            .surface
-            .controls
-            .iter()
-            .filter(|(_, c)| {
-                matches!(
-                    c.kind,
-                    ControlKind::Popover {
-                        placement: Placement::DockBottom | Placement::DockTop,
-                        ..
-                    }
-                )
-            })
-            .map(|(id, _)| *id)
-            .collect();
+        let mut docked: Vec<NodeId> = self.index.popovers.clone();
+        docked.retain(|id| self.is_docked(*id));
+        docked.sort_unstable();
         let mut under = None;
         for id in docked {
             let Some((x, y)) = self.popover_origin(id) else {
@@ -742,32 +732,29 @@ impl Runtime {
         roots.extend(pops);
         for root in roots {
             let (dx, dy) = self.displacement(root);
-            let order = self.surface.scene.walk(root);
-            let hit = order.into_iter().rev().find(|id| {
-                self.surface.controls.get(id).is_some_and(|c| {
-                    // A popover's own box blocks what is under it — not a
-                    // label riding a handle.
-                    (c.kind.is_input()
-                        && !matches!(
-                            c.kind,
-                            ControlKind::Popover {
-                                show: Show::Always,
-                                ..
-                            }
-                        ))
-                        && self.hittable(*id, c)
-                        && self.box_of(*id).is_some_and(|b| {
-                            inside(
-                                &Bounds {
-                                    x: b.x + dx,
-                                    y: b.y + dy,
-                                    ..b
-                                },
-                                x,
-                                y,
-                            )
-                        })
-                })
+            let hit = self.topmost(root, true, &|id, c| {
+                // A popover's own box blocks what is under it — not a
+                // label riding a handle.
+                (c.kind.is_input()
+                    && !matches!(
+                        c.kind,
+                        ControlKind::Popover {
+                            show: Show::Always,
+                            ..
+                        }
+                    ))
+                    && self.box_of(id).is_some_and(|b| {
+                        inside(
+                            &Bounds {
+                                x: b.x + dx,
+                                y: b.y + dy,
+                                ..b
+                            },
+                            x,
+                            y,
+                        )
+                    })
+                    && self.hittable(id, c)
             });
             if hit.is_some() {
                 return hit;
@@ -778,10 +765,9 @@ impl Runtime {
 
     /// Popovers up now, in paint order (labels first, then panels).
     pub(crate) fn popover_layers(&self) -> Vec<NodeId> {
-        let order = self.surface.scene.walk(self.surface.scene.root);
         let mut always = Vec::new();
         let mut rest = Vec::new();
-        for id in order {
+        for id in self.index.popovers.iter().copied() {
             let Some(c) = self.surface.controls.get(&id) else {
                 continue;
             };
@@ -979,11 +965,28 @@ impl Runtime {
 
     /// Point context `root` at item `n` (fresh gestures for its controls).
     pub(crate) fn rebind(&mut self, root: NodeId, n: u32) {
+        let bound = |rt: &Self, id: &NodeId| {
+            let control = rt.surface.controls.get(id)?;
+            control.binding.clone()
+        };
+        let drawn = self.histories.keys();
+        let drawn: Vec<_> = drawn.map(|id| (*id, bound(self, id))).collect();
         if bind_context(&mut self.surface, &mut self.expansion, root, n) {
             for id in self.surface.scene.walk(root) {
                 if let Some(c) = self.surface.controls.get(&id) {
                     self.gestures.insert(id, Gesture::of(c));
                 }
+            }
+            // What a history has drawn of another item is not this one's.
+            for (id, was) in drawn {
+                if bound(self, &id) != was {
+                    self.histories.remove(&id);
+                }
+            }
+            // Its meters, histories and tails hear other feeds now.
+            self.list();
+            if self.tails.is_some() {
+                self.find_tails();
             }
         }
     }
@@ -1727,7 +1730,8 @@ impl Runtime {
             )
         });
         let held = self.reach(control, (input, began), uv.1, (area, mode), t, &mut calls);
-        if let (true, Some(o)) = (matches!(input, Input::Tick { .. }), &follow) {
+        let turns = matches!(mode, DragMode::Wheel { .. });
+        if let (true, Some(o)) = (matches!(input, Input::Tick { .. }) && !turns, &follow) {
             outputs.push(*o);
         }
         let start = self
@@ -1763,6 +1767,10 @@ impl Runtime {
                     {
                         let now = self.values.get(addr).map_or(0.0, |v| b.to_position(*v));
                         let b = b.clone();
+                        if self.ui.turning.is_none() {
+                            self.send(&b, now, EditPhase::Begin, t, &mut calls);
+                            self.ui.turning = Some(b.clone());
+                        }
                         self.send(
                             &b,
                             (now + dy_px * per_px).clamp(0.0, 1.0),
@@ -1809,6 +1817,15 @@ impl Runtime {
         }
         if matches!(input, Input::Up { .. } | Input::Cancel { .. }) {
             self.ui.reach = None;
+        }
+        // It ends with the drag, or when the keys make it another kind.
+        let turns = turns && !matches!(input, Input::Up { .. } | Input::Cancel { .. });
+        if !turns && let Some(b) = self.ui.turning.take() {
+            let now = match &b.source {
+                Source::Param { addr } => self.values.get(addr).map_or(0.0, |v| b.to_position(*v)),
+                _ => 0.0,
+            };
+            self.send(&b, now, EditPhase::End, t, &mut calls);
         }
         calls
     }

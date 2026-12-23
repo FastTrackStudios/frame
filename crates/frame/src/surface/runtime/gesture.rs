@@ -102,7 +102,7 @@ pub const HANDLE_WHEEL_STEP: f64 = 0.02;
 /// Drag distance for a full 0→1 knob sweep (the spec's sensitivity constant).
 pub const KNOB_FULL_SWEEP_PX: f64 = 200.0;
 /// Fine-modifier scale for drags and wheel.
-pub const FINE: f64 = 0.1;
+pub use crate::surface::proto::interact::FINE;
 pub const WHEEL_STEP: f64 = 0.01;
 pub const KEY_STEP: f64 = 0.01;
 pub const PAGE_STEP: f64 = 0.1;

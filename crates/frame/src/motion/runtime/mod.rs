@@ -31,6 +31,7 @@ use std::collections::{BTreeMap, HashMap};
 use crate::document::proto::{Node, NodeId, NodeKind, Paint, PaintKind, Scene, Transform};
 use crate::motion::proto::{Dynamics, Easing, Expr, Func, Motion, Num, Source, Target, Wave, expr};
 
+pub(crate) mod digits;
 mod morph;
 pub mod shapes;
 
@@ -47,6 +48,12 @@ pub trait Inputs {
     /// A param or feed reading; `None` while it has no value (a feed
     /// before its first frame, an address the engine doesn't have).
     fn source(&self, source: &Source) -> Option<f64>;
+    /// Counters of (params, feeds) that move whenever a value of theirs may
+    /// have changed: while they stand still nothing is read again. `None` =
+    /// read everything every frame.
+    fn stamp(&self) -> Option<(u64, u64)> {
+        None
+    }
     /// Whether the pointer is over the control `node` belongs to.
     fn hover(&self, _node: NodeId) -> bool {
         false
@@ -206,6 +213,30 @@ struct Prog {
     /// Some expression reads `time`.
     timed: bool,
     seed: u64,
+    /// The samples it reads.
+    samples: Vec<usize>,
+    /// The motions it reads.
+    motions: Vec<usize>,
+    /// It reads one that is worked out after it (a cycle).
+    looped: bool,
+    /// Another motion reads it.
+    read: bool,
+}
+
+impl C {
+    /// The samples this reads.
+    fn samples(&self, out: &mut Vec<usize>) {
+        match self {
+            C::Num(_) | C::Time | C::Motion(_) => {}
+            C::Sample(i) => out.push(*i),
+            C::Neg(a) => a.samples(out),
+            C::Add(a, b) | C::Sub(a, b) | C::Mul(a, b) | C::Div(a, b) => {
+                a.samples(out);
+                b.samples(out);
+            }
+            C::Call(_, args) => args.iter().for_each(|a| a.samples(out)),
+        }
+    }
 }
 
 impl Prog {
@@ -238,6 +269,31 @@ struct State {
     excite: Option<f64>,
     settled: bool,
     shape: Vec<f64>,
+    /// It was worked out and stands still until something it reads changes.
+    idle: bool,
+    /// Turns a second of a phase that runs on by itself (LFO, noise, spin).
+    rate: f64,
+}
+
+impl State {
+    /// Let a phase run on for `dt` seconds with nothing else to work out.
+    fn turn(&mut self, d: &Dynamics, dt: f64) {
+        match d {
+            Dynamics::Lfo { .. } | Dynamics::Noise { .. } => {
+                self.x = (self.x + self.rate * dt).rem_euclid(1e6);
+            }
+            Dynamics::Spin => self.x = (self.x + self.rate * dt).rem_euclid(1.0),
+            _ => {}
+        }
+    }
+}
+
+/// Whether a motion runs on by the time alone, whatever it is at.
+fn runs_by_phase(d: &Dynamics) -> bool {
+    matches!(
+        d,
+        Dynamics::Lfo { .. } | Dynamics::Noise { .. } | Dynamics::Spin
+    )
 }
 
 /// Evaluates a scene's motions. See the crate docs.
@@ -249,6 +305,12 @@ pub struct Animator {
     samples: Vec<Option<f64>>,
     states: Vec<State>,
     outputs: Vec<Option<f64>>,
+    /// Per sample and per output: it is not what it was a frame ago.
+    fresh: (Vec<bool>, Vec<bool>),
+    /// How many motions the last frame worked out.
+    evaluated: usize,
+    /// What the samples were read at ([`Inputs::stamp`]).
+    stamp: Option<(u64, u64)>,
     /// Programs per node, in the node's motion order.
     by_node: BTreeMap<NodeId, Vec<usize>>,
     clock: Option<f64>,
@@ -294,6 +356,9 @@ impl Animator {
             samples: Vec::new(),
             states: Vec::new(),
             outputs: Vec::new(),
+            fresh: (Vec::new(), Vec::new()),
+            evaluated: 0,
+            stamp: None,
             by_node: BTreeMap::new(),
             clock: None,
             acc: 0.0,
@@ -468,23 +533,97 @@ impl Animator {
                 shape_inputs,
                 timed,
                 seed,
+                samples: Vec::new(),
+                motions: Vec::new(),
+                looped: false,
+                read: false,
             });
         }
         self.order = topo(&deps);
+        let mut place = vec![0; self.progs.len()];
+        for (at, i) in self.order.iter().enumerate() {
+            place[*i] = at;
+        }
+        for (i, reads) in deps.into_iter().enumerate() {
+            for d in &reads {
+                self.progs[*d].read = true;
+            }
+            let p = &mut self.progs[i];
+            p.looped = reads.iter().any(|d| place[*d] >= place[i]);
+            p.motions = reads;
+            let all = std::iter::once(&p.input)
+                .chain(&p.params)
+                .chain(&p.excite)
+                .chain(p.shape_inputs.iter().map(|(_, c)| c));
+            let mut samples = Vec::new();
+            all.for_each(|c| c.samples(&mut samples));
+            samples.sort_unstable();
+            samples.dedup();
+            p.samples = samples;
+        }
+        self.fresh = (vec![true; self.keys.len()], vec![true; self.progs.len()]);
+        self.stamp = None;
         self.samples = vec![None; self.keys.len()];
         self.states = vec![State::default(); self.progs.len()];
         self.outputs = vec![None; self.progs.len()];
         self.shape_cache.clear();
     }
 
+    /// Put the motions of `nodes`, just added to a scene that runs, at rest on
+    /// what `inputs` say: they were there all along, as far as anyone sees.
+    pub(crate) fn rest(&mut self, nodes: &std::collections::HashSet<NodeId>, inputs: &dyn Inputs) {
+        // Before the first frame everything starts at rest anyway.
+        let Some(t) = self.clock else { return };
+        if !self.progs.iter().any(|p| nodes.contains(&p.node)) {
+            return;
+        }
+        for (k, s) in self.keys.iter().zip(self.samples.iter_mut()) {
+            *s = sample(k, inputs);
+        }
+        for &i in &self.order.clone() {
+            if nodes.contains(&self.progs[i].node) {
+                self.work_out(i, t, 0.0, 0);
+            }
+        }
+        // The next frame has seen none of this: what changed since the last
+        // one is still to be found out.
+        self.samples.fill(None);
+        self.stamp = None;
+    }
+
+    /// How many motions the last [`Self::advance`] had to work out: one that
+    /// stands still costs nothing until something it reads changes.
+    #[must_use]
+    pub fn evaluated(&self) -> usize {
+        self.evaluated
+    }
+
     /// Advance to `t` seconds, sampling sources from `inputs`.
     pub fn advance(&mut self, t: f64, inputs: &dyn Inputs) {
-        for (k, s) in self.keys.iter().zip(self.samples.iter_mut()) {
-            *s = match k {
-                Key::Source(src) => inputs.source(src).filter(|v| v.is_finite()),
-                Key::Gesture(Gesture::Hover, n) => Some(f64::from(u8::from(inputs.hover(*n)))),
-                Key::Gesture(Gesture::Press, n) => Some(f64::from(u8::from(inputs.press(*n)))),
+        self.advance_shown(t, inputs, &|_| true);
+    }
+
+    /// [`Self::advance`], for a frame that draws only the nodes `shown` says:
+    /// a hidden wheel turns on without being worked out, and does not keep
+    /// the host drawing. (One that swings or falls goes on until it rests: it
+    /// may be shown before that.)
+    pub fn advance_shown(&mut self, t: f64, inputs: &dyn Inputs, shown: &dyn Fn(NodeId) -> bool) {
+        let stamp = inputs.stamp();
+        let (params, feeds) = match (self.stamp, stamp) {
+            (Some(a), Some(b)) => (a.0 != b.0, a.1 != b.1),
+            _ => (true, true),
+        };
+        self.stamp = stamp;
+        let fresh = self.fresh.0.iter_mut();
+        for ((k, s), fresh) in self.keys.iter().zip(self.samples.iter_mut()).zip(fresh) {
+            *fresh = false;
+            let new = match k {
+                Key::Source(Source::Param { .. }) if !params => continue,
+                Key::Source(Source::Feed { .. }) if !feeds => continue,
+                k => sample(k, inputs),
             };
+            *fresh = *s != new;
+            *s = new;
         }
         // The frame's elapsed time: full for phase-driven dynamics, fixed
         // steps (capped) for integrated ones. A fresh clock (or one that
@@ -513,66 +652,96 @@ impl Animator {
         self.clock = Some(t);
 
         let mut animating = false;
+        self.evaluated = 0;
         let order = std::mem::take(&mut self.order);
         for &i in &order {
-            let (y, moving, shape) = {
-                let env = Env {
-                    time: t,
-                    samples: &self.samples,
-                    outputs: &self.outputs,
-                };
-                let p = &self.progs[i];
-                let input = p.input.eval(&env);
-                let params: Vec<Option<f64>> = p.params.iter().map(|c| c.eval(&env)).collect();
-                let excite = p.excite.as_ref().and_then(|c| c.eval(&env));
-                let shape: Vec<f64> = p
-                    .shape_inputs
-                    .iter()
-                    .map(|(_, c)| c.eval(&env).unwrap_or(f64::NAN))
-                    .collect();
-                let st = &mut self.states[i];
-                let (y, moving) = step(
-                    &p.motion.dynamics,
-                    st,
-                    Step {
-                        input,
-                        params: &params,
-                        excite,
-                        dt,
-                        steps,
-                        t,
-                        seed: p.seed,
-                    },
-                );
-                (
-                    y.map(|y| {
-                        if p.motion.lag {
-                            y - input.unwrap_or(0.0)
-                        } else {
-                            y
-                        }
-                    }),
-                    moving || p.timed,
-                    shape,
-                )
-            };
             let p = &self.progs[i];
-            animating |= moving;
-            self.states[i].shape = shape;
-            self.outputs[i] = y.map(|y| p.motion.from + y * (p.motion.to - p.motion.from));
+            let still = !restart
+                && !p.timed
+                && !p.looped
+                && p.samples.iter().all(|s| !self.fresh.0[*s])
+                && p.motions.iter().all(|m| !self.fresh.1[*m]);
+            if still && self.states[i].idle {
+                self.states[i].turn(&p.motion.dynamics, dt);
+                self.fresh.1[i] = false;
+                continue;
+            }
+            let by_phase = runs_by_phase(&p.motion.dynamics);
+            let seen = shown(p.node);
+            if still && by_phase && !seen && !p.read && self.states[i].started {
+                self.states[i].turn(&p.motion.dynamics, dt);
+                continue;
+            }
+            self.evaluated += 1;
+            let moving = self.work_out(i, t, dt, steps);
+            let p = &self.progs[i];
+            animating |= (moving && (seen || p.read || !by_phase)) || (p.timed && (seen || p.read));
         }
         self.order = order;
         self.animating = animating;
+    }
+
+    /// Take motion `i` on to `t`: whether it is still moving.
+    fn work_out(&mut self, i: usize, t: f64, dt: f64, steps: u32) -> bool {
+        let env = Env {
+            time: t,
+            samples: &self.samples,
+            outputs: &self.outputs,
+        };
+        let p = &self.progs[i];
+        let input = p.input.eval(&env);
+        let params: Vec<Option<f64>> = p.params.iter().map(|c| c.eval(&env)).collect();
+        let excite = p.excite.as_ref().and_then(|c| c.eval(&env));
+        let shape: Vec<f64> = p
+            .shape_inputs
+            .iter()
+            .map(|(_, c)| c.eval(&env).unwrap_or(f64::NAN))
+            .collect();
+        let st = &mut self.states[i];
+        let now = Step {
+            input,
+            params: &params,
+            excite,
+            dt,
+            steps,
+            t,
+            seed: p.seed,
+        };
+        let (y, moving) = step(&p.motion.dynamics, st, now);
+        st.idle = !moving && !p.timed;
+        st.shape = shape;
+        let lag = if p.motion.lag {
+            input.unwrap_or(0.0)
+        } else {
+            0.0
+        };
+        let out = y.map(|y| p.motion.from + (y - lag) * (p.motion.to - p.motion.from));
+        self.fresh.1[i] = self.outputs[i] != out;
+        self.outputs[i] = out;
+        moving
     }
 
     /// Write every output into its node in `scene` (the render copy).
     /// Geometric targets compose onto the node's current transform (after
     /// controls), in motion order.
     pub fn apply(&mut self, scene: &mut Scene) {
-        for (node_id, progs) in &self.by_node {
-            let Some(node) = scene.nodes.get_mut(node_id) else {
+        self.apply_to(scene, &mut Vec::new());
+    }
+
+    /// [`Self::apply`], noting which nodes it wrote to.
+    pub(crate) fn apply_to(&mut self, scene: &mut Scene, touched: &mut Vec<NodeId>) {
+        // Go through whichever is fewer: what is drawn, or what moves.
+        let ids: Vec<NodeId> = if scene.nodes.len() < self.by_node.len() {
+            scene.nodes.keys().copied().collect()
+        } else {
+            self.by_node.keys().copied().collect()
+        };
+        for id in ids {
+            let (Some(progs), Some(node)) = (self.by_node.get(&id), scene.nodes.get_mut(&id))
+            else {
                 continue;
             };
+            touched.push(id);
             for &i in progs {
                 let Some(v) = self.outputs[i] else { continue };
                 let p = &self.progs[i];
@@ -588,6 +757,14 @@ impl Animator {
                 );
             }
         }
+    }
+}
+
+fn sample(k: &Key, inputs: &dyn Inputs) -> Option<f64> {
+    match k {
+        Key::Source(src) => inputs.source(src).filter(|v| v.is_finite()),
+        Key::Gesture(Gesture::Hover, n) => Some(f64::from(u8::from(inputs.hover(*n)))),
+        Key::Gesture(Gesture::Press, n) => Some(f64::from(u8::from(inputs.press(*n)))),
     }
 }
 
@@ -790,6 +967,7 @@ fn step(d: &Dynamics, st: &mut State, s: Step<'_>) -> (Option<f64>, bool) {
         }
         Dynamics::Lfo { shape, phase, .. } => {
             let rate = s.param(0, 1.0);
+            st.rate = rate;
             if fresh {
                 (st.x, st.started) = (rate * s.t, true);
             } else {
@@ -802,6 +980,7 @@ fn step(d: &Dynamics, st: &mut State, s: Step<'_>) -> (Option<f64>, bool) {
         }
         Dynamics::Noise { .. } => {
             let rate = s.param(0, 8.0);
+            st.rate = rate;
             let amount = s.param(1, 0.1);
             if fresh {
                 (st.x, st.started) = (rate * s.t, true);
@@ -843,6 +1022,7 @@ fn step(d: &Dynamics, st: &mut State, s: Step<'_>) -> (Option<f64>, bool) {
             )
         }
         Dynamics::Spin => {
+            st.rate = input;
             if fresh {
                 (st.x, st.started) = ((input * s.t).rem_euclid(1.0), true);
             } else {

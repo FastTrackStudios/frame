@@ -28,24 +28,25 @@ impl Runtime {
     /// Whether any curve on the surface — a `Curve` control's or a shader
     /// input's — reads the clock.
     pub(super) fn reads_clock(&self) -> bool {
-        let controls = self.surface.controls.values().any(|c| match &c.kind {
-            crate::surface::proto::ControlKind::Curve { provider, .. } => {
-                self.curves.is_animated(provider)
-            }
-            _ => false,
+        let curves = self.index.curves.iter().any(|id| {
+            matches!(
+                self.surface.controls.get(id).map(|c| &c.kind),
+                Some(crate::surface::proto::ControlKind::Curve { provider, .. })
+                    if self.curves.is_animated(provider)
+            ) && self.is_shown(*id)
         });
-        controls
-            || self
-                .surface
-                .scene
-                .nodes
-                .values()
-                .filter_map(|n| n.shader.as_ref())
-                .flat_map(|s| &s.inputs)
-                .any(|i| match &i.source {
-                    ShaderInputSource::Curve { provider, .. } => self.curves.is_animated(provider),
-                    _ => false,
-                })
+        curves
+            || self.index.shaders.iter().any(|id| {
+                let fx = self.surface.scene.node(*id).and_then(|n| n.shader.as_ref());
+                fx.is_some_and(|s| {
+                    s.inputs.iter().any(|i| match &i.source {
+                        ShaderInputSource::Curve { provider, .. } => {
+                            self.curves.is_animated(provider)
+                        }
+                        _ => false,
+                    })
+                }) && self.is_shown(*id)
+            })
     }
 
     /// Every shader node's inputs this frame: each input's values from its
@@ -55,10 +56,14 @@ impl Runtime {
     #[must_use]
     pub fn shader_inputs(&self) -> ShaderData {
         let mut out = ShaderData::new();
-        for node in self.surface.scene.nodes.values() {
+        let nodes = self.index.shaders.iter();
+        for node in nodes.filter_map(|id| self.surface.scene.node(*id)) {
             let Some(fx) = node.shader.as_ref().filter(|s| !s.inputs.is_empty()) else {
                 continue;
             };
+            if !self.is_shown(node.id) {
+                continue;
+            }
             let values: BTreeMap<String, Vec<f32>> = fx
                 .inputs
                 .iter()

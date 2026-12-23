@@ -124,6 +124,8 @@ impl Built {
 pub struct Player {
     engine: Backend,
     rt: Runtime,
+    /// The surface as designed: the runtime's own has items made of it.
+    design: Surface,
     page: NodeId,
     /// The page's top-level frames' union: what gets fit to the window.
     content: Bounds,
@@ -148,12 +150,13 @@ impl Player {
     /// # Errors
     /// When the surface has no page, or the engine refuses.
     pub fn new(engine: Backend, surface: Surface) -> Result<Self, String> {
-        let rt = pollster::block_on(sync::connect(&engine, surface))
+        let rt = pollster::block_on(sync::connect(&engine, surface.clone()))
             .map_err(|e| format!("engine: {e}"))?;
         let b = Built::new(rt)?;
         Ok(Self {
             engine,
             rt: b.rt,
+            design: surface,
             page: b.page,
             content: b.content,
             background: b.background,
@@ -181,6 +184,7 @@ impl Player {
         let dragging = self.dragging.take();
         let placeholder = Runtime::new(Surface::from_scene(Scene::new("")), Catalog::default());
         let mut rt = std::mem::replace(&mut self.rt, placeholder);
+        self.design = surface.clone();
         rt.swap_surface(surface);
         if let Backend::Local(engine) = &self.engine {
             // The in-process engine is the truth (other callers may have
@@ -303,7 +307,7 @@ impl Player {
                             self.disconnected = None;
                             if catalog != *self.rt.catalog() {
                                 self.catalog_changed = true;
-                                let surface = self.rt.surface().clone();
+                                let surface = self.design.clone();
                                 let mut next = Runtime::new(surface, catalog);
                                 self.rt.hand_over(&mut next);
                                 self.rt = next;

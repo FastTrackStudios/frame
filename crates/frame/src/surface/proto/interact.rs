@@ -162,11 +162,14 @@ pub struct Fine {
     pub scale: f64,
 }
 
+/// The share of its travel a fine drag counts, unless it says otherwise.
+pub const FINE: f64 = 0.1;
+
 impl Default for Fine {
     fn default() -> Self {
         Self {
             chord: Chord::SHIFT,
-            scale: crate::surface::runtime::gesture::FINE,
+            scale: FINE,
         }
     }
 }

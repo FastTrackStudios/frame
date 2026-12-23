@@ -8,6 +8,7 @@
 use std::fmt::Write as _;
 use std::sync::Arc;
 
+use crate::motion::runtime::digits::point;
 use crate::surface::proto::PlotStyle;
 
 /// What a plot or curve shows this frame.
@@ -122,7 +123,7 @@ pub fn line_path(points: &[(f64, f64)], w: f64, h: f64, style: PlotStyle, dot: f
                 for (i, p) in run.iter().enumerate() {
                     let (x, y) = px(*p, w, h);
                     if i == 0 {
-                        let _ = write!(d, "M {x:.2} {y:.2} ");
+                        point(&mut d, 'M', (x, y), 2);
                     } else {
                         let _ = write!(d, "H {x:.2} V {y:.2} ");
                     }
@@ -133,7 +134,7 @@ pub fn line_path(points: &[(f64, f64)], w: f64, h: f64, style: PlotStyle, dot: f
             for run in runs(&pts) {
                 for (i, p) in run.iter().enumerate() {
                     let (x, y) = px(*p, w, h);
-                    let _ = write!(d, "{} {x:.2} {y:.2} ", if i == 0 { 'M' } else { 'L' });
+                    point(&mut d, if i == 0 { 'M' } else { 'L' }, (x, y), 2);
                 }
             }
         }
@@ -157,20 +158,21 @@ pub fn area_path(points: &[(f64, f64)], w: f64, h: f64, style: PlotStyle, baseli
         let base = (1.0 - baseline.clamp(0.0, 1.0)) * h;
         for run in runs(&pts) {
             let (x0, _) = px(run[0], w, h);
-            let _ = write!(d, "M {x0:.2} {base:.2} ");
+            point(&mut d, 'M', (x0, base), 2);
             let mut last_y = None;
             for p in run {
                 let (x, y) = px(*p, w, h);
                 if matches!(style, PlotStyle::Steps)
                     && let Some(ly) = last_y
                 {
-                    let _ = write!(d, "L {x:.2} {ly:.2} ");
+                    point(&mut d, 'L', (x, ly), 2);
                 }
-                let _ = write!(d, "L {x:.2} {y:.2} ");
+                point(&mut d, 'L', (x, y), 2);
                 last_y = Some(y);
             }
             let (xn, _) = px(run[run.len() - 1], w, h);
-            let _ = write!(d, "L {xn:.2} {base:.2} Z ");
+            point(&mut d, 'L', (xn, base), 2);
+            d.push_str("Z ");
         }
     }
     d.truncate(d.trim_end().len());
@@ -208,7 +210,7 @@ pub fn between_path(a: &[(f64, f64)], b: &[(f64, f64)], w: f64, h: f64) -> Strin
             let edge = cut(top, lo, hi).chain(cut(bottom, lo, hi).rev());
             for (i, p) in edge.enumerate() {
                 let (x, y) = px(p, w, h);
-                let _ = write!(d, "{} {x:.2} {y:.2} ", if i == 0 { 'M' } else { 'L' });
+                point(&mut d, if i == 0 { 'M' } else { 'L' }, (x, y), 2);
             }
             d.push_str("Z ");
         }

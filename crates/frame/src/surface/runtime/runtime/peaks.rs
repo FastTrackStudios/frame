@@ -4,13 +4,14 @@
 
 use std::collections::HashMap;
 
-use crate::document::proto::{NodeId, NodeKind, Op, Prop, Scene, Transform};
+use crate::document::proto::{NodeId, NodeKind, Op, Prop, Transform};
 use crate::surface::proto::{
     Axis, Control, ControlKind, ParamAddr, PeakRule, SlotRole, StreamKind, substitute,
 };
 use crate::surface::runtime::gesture::{Input, Modifiers};
 
 use super::ramp::Ramp;
+use super::shown::Drawn;
 use super::{EngineCall, Runtime};
 
 /// One peak, held in the marker that shows it.
@@ -331,7 +332,7 @@ impl Runtime {
     }
 
     /// Place, label and fade the markers, and dim the rest.
-    pub(super) fn draw_peaks(&self, scene: &mut Scene) {
+    pub(super) fn draw_peaks(&self, scene: &mut Drawn) {
         let now = self.now();
         for id in &self.peakers {
             let Some((control, rule)) = self.peak_rule(*id) else {
@@ -386,7 +387,7 @@ impl Runtime {
                     ));
                 }
             }
-            let _ = scene.transact(ops);
+            scene.put(ops);
             if k > 0.0 {
                 let dims = rule.dim.iter().map(|d| (NodeId(d.node), d.opacity));
                 super::drawing::fade(scene, dims, k);

@@ -470,17 +470,26 @@ fn group_transform(t: &doc::Transform, x: f64, y: f64) -> AffineTransform2D {
 pub fn build_scene_layout_boxes(scene: &Scene, root: NodeId) -> HashMap<NodeId, LayoutBox> {
     let mut out = HashMap::new();
     let (x, y, w, h) = scene.node(root).map_or((0.0, 0.0, 0.0, 0.0), local_rect);
-    layout_recursive(scene, root, x, y, w, h, &mut out);
+    layout_recursive(scene, root, (x, y, w, h), false, &mut out);
+    out
+}
+
+/// The boxes of what is painted: a hidden node has one, what is in it none.
+fn painted_boxes(scene: &Scene, root: NodeId) -> HashMap<NodeId, LayoutBox> {
+    // (What an instance draws has its box where it is, hidden or not.)
+    let drawn_elsewhere = |n: &doc::Node| matches!(n.kind, NodeKind::Instance { .. });
+    let all = scene.nodes.values().any(drawn_elsewhere);
+    let mut out = HashMap::new();
+    let rect = scene.node(root).map_or((0.0, 0.0, 0.0, 0.0), local_rect);
+    layout_recursive(scene, root, rect, !all, &mut out);
     out
 }
 
 fn layout_recursive(
     scene: &Scene,
     id: NodeId,
-    ax: f64,
-    ay: f64,
-    w: f64,
-    h: f64,
+    (ax, ay, w, h): (f64, f64, f64, f64),
+    painted: bool,
     out: &mut HashMap<NodeId, LayoutBox>,
 ) {
     out.insert(
@@ -493,13 +502,13 @@ fn layout_recursive(
         },
     );
     let Some(node) = scene.node(id) else { return };
-    if node.children.is_empty() {
+    if node.children.is_empty() || (painted && !node.visible) {
         return;
     }
     let free = |out: &mut HashMap<NodeId, LayoutBox>| {
         for c in &node.children {
             let (cx, cy, cw, ch) = scene.node(*c).map_or((0.0, 0.0, 0.0, 0.0), local_rect);
-            layout_recursive(scene, *c, ax + cx, ay + cy, cw, ch, out);
+            layout_recursive(scene, *c, (ax + cx, ay + cy, cw, ch), painted, out);
         }
     };
     let Some(al) = &node.layout else {
@@ -531,15 +540,18 @@ fn layout_recursive(
             layout_recursive(
                 scene,
                 c,
-                ax + f64::from(l.location.x),
-                ay + f64::from(l.location.y),
-                f64::from(l.size.width),
-                f64::from(l.size.height),
+                (
+                    ax + f64::from(l.location.x),
+                    ay + f64::from(l.location.y),
+                    f64::from(l.size.width),
+                    f64::from(l.size.height),
+                ),
+                painted,
                 out,
             );
         } else {
             let (cx, cy, cw, ch) = scene.node(c).map_or((0.0, 0.0, 0.0, 0.0), local_rect);
-            layout_recursive(scene, c, ax + cx, ay + cy, cw, ch, out);
+            layout_recursive(scene, c, (ax + cx, ay + cy, cw, ch), painted, out);
         }
     }
 }
@@ -712,7 +724,7 @@ fn collect(
     options: CollectOptions,
     plan: bool,
 ) -> (Vec<PaintPrimitive>, Option<EffectsPlan>) {
-    let boxes = build_scene_layout_boxes(scene, root);
+    let boxes = painted_boxes(scene, root);
     let mut out = Vec::new();
     let mut cx = Cx {
         scene,
