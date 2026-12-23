@@ -287,3 +287,49 @@ fn a_click_on_what_has_moved_runs() {
     ui.click(420.0, 120.0);
     near(ui.real("fx/b"), 1.0, 1e-9);
 }
+
+/// All of it is the button, also what is outside the box it was laid out in.
+#[test]
+fn a_toggle_that_turned_or_grew_switches() {
+    let toggle = Control::new(ControlKind::Button {
+        mode: ButtonMode::Toggle,
+    })
+    .bound(Binding::param("fx/b"));
+    for (motion, y) in [
+        ("\"rotate\",\"input\":\"norm(ui/out) * 45\"", 95.0),
+        ("\"scale\",\"input\":\"1 + norm(ui/out)\"", 85.0),
+    ] {
+        let mut ui = alone(&toggle, &format!("{{\"target\":{motion},\"to\":1}}"));
+        ui.set("ui/out", 1.0);
+        ui.set("fx/b", 0.0);
+        settle(&mut ui);
+        ui.click(120.0, y);
+        near(ui.real("fx/b"), 1.0, 1e-9);
+        // Let go beside it, it stays as it is.
+        ui.press(120.0, y);
+        ui.drag_to(120.0, 40.0, 4);
+        ui.release();
+        near(ui.real("fx/b"), 1.0, 1e-9);
+    }
+}
+
+/// Turned a quarter, its first axis goes down the page.
+#[test]
+fn a_pad_that_turned_reads_its_axes_as_it_is_seen() {
+    let mut pad = Control::new(ControlKind::XyPad).bound(Binding::param("fx/a"));
+    pad.y_binding = Some(Binding::param("fx/b"));
+    let turn = "{\"target\":\"rotate\",\"input\":\"norm(ui/out) * 90\",\"to\":1}";
+    let mut ui = alone(&pad, turn);
+    ui.set("ui/out", 1.0);
+    settle(&mut ui);
+    ui.press(110.0, 130.0);
+    near(ui.real("fx/a"), 0.75, 1e-6);
+    near(ui.real("fx/b"), 0.25, 1e-6);
+    ui.drag_to(110.0, 110.0, 4);
+    near(ui.real("fx/a"), 0.25, 1e-6);
+    near(ui.real("fx/b"), 0.25, 1e-6);
+    ui.drag_to(120.0, 110.0, 4);
+    ui.release();
+    near(ui.real("fx/a"), 0.25, 1e-6);
+    near(ui.real("fx/b"), 0.5, 1e-6);
+}

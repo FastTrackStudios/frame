@@ -3,7 +3,7 @@
 //! share of how far the control's own value has gone.
 
 use crate::document::proto::NodeId;
-use crate::surface::proto::{Binding, Chord, EditPhase, ParamAddr};
+use crate::surface::proto::{Binding, Chord, Control, ControlKind, EditPhase, ParamAddr, Source};
 
 use super::{EngineCall, Runtime};
 
@@ -20,6 +20,20 @@ pub(crate) struct Linked {
     /// The leading value it was last set for.
     at: f64,
     begun: bool,
+}
+
+/// The params a hand on `control` moves.
+fn moved_by(control: &Control) -> impl Iterator<Item = &ParamAddr> {
+    let handle = match &control.kind {
+        ControlKind::Handle { x, y, wheel, .. } => [x.as_ref(), y.as_ref(), wheel.as_ref()],
+        _ => [None; 3],
+    };
+    let own = [control.binding.as_ref(), control.y_binding.as_ref()];
+    let all = own.into_iter().chain(handle).flatten();
+    all.filter_map(|b| match &b.source {
+        Source::Param { addr } => Some(addr),
+        _ => None,
+    })
 }
 
 impl Runtime {
@@ -44,10 +58,11 @@ impl Runtime {
                 continue;
             };
             for l in &i.links {
-                // One that is itself in the hand goes with the hand.
+                // One that is itself in a hand goes with that hand.
                 if l.chord.is_some_and(|k| k != held)
                     || l.when.as_ref().is_some_and(|w| !self.holds(w))
                     || leads.contains(&&l.target)
+                    || self.coalescer.open().contains(&l.target)
                     || out.iter().any(|o| o.follows == l.target)
                     || others
                         .iter()
@@ -92,9 +107,27 @@ impl Runtime {
 
     /// Let go of what goes along with `id`, where it is.
     pub(super) fn unlink(&mut self, id: NodeId, t: f64) -> Vec<EngineCall> {
+        self.let_go_of(|l| l.hand == id, t)
+    }
+
+    /// `id` is pressed: what it moves goes along with nothing else any more.
+    pub(super) fn take_over(&mut self, id: NodeId, t: f64) -> Vec<EngineCall> {
+        if self.ui.linked.is_empty() {
+            return Vec::new();
+        }
+        let mut ids = vec![id];
+        if let Some((_, starts)) = self.ui.group.as_ref().filter(|(g, _)| *g == id) {
+            ids.extend(starts.keys());
+        }
+        let controls = ids.iter().filter_map(|i| self.surface.controls.get(i));
+        let moves: Vec<ParamAddr> = controls.flat_map(moved_by).cloned().collect();
+        self.let_go_of(|l| l.hand != id && moves.contains(&l.follows), t)
+    }
+
+    fn let_go_of(&mut self, which: impl Fn(&Linked) -> bool, t: f64) -> Vec<EngineCall> {
         let mut calls = Vec::new();
         let linked = std::mem::take(&mut self.ui.linked);
-        let (over, rest): (Vec<_>, Vec<_>) = linked.into_iter().partition(|l| l.hand == id);
+        let (over, rest): (Vec<_>, Vec<_>) = linked.into_iter().partition(which);
         self.ui.linked = rest;
         for l in over {
             if l.begun

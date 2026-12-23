@@ -1337,6 +1337,9 @@ impl Runtime {
             Input::Down { .. } | Input::DoubleClick => calls = self.unlink(id, t),
             _ => {}
         }
+        if matches!(input, Input::Down { .. }) {
+            calls.extend(self.take_over(id, t));
+        }
         if let Input::Down { mods, .. } | Input::Wheel { mods, .. } | Input::Key { mods, .. } =
             input
             && !self.leads(id)

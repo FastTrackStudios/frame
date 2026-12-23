@@ -131,7 +131,12 @@ impl Runtime {
         let kind = self.surface.controls.get(&id).map(|c| &c.kind);
         let seen = matches!(
             kind,
-            Some(ControlKind::Canvas { .. } | ControlKind::TextField { .. })
+            Some(
+                ControlKind::Canvas { .. }
+                    | ControlKind::TextField { .. }
+                    | ControlKind::XyPad
+                    | ControlKind::Button { .. }
+            )
         );
         let t = match self.ui.pressed_at.filter(|_| self.captured == Some(id)) {
             Some(p) if p.id == id && seen => p.seen,

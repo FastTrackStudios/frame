@@ -83,7 +83,8 @@ pub(super) const ROW_OFF: f64 = 0.4;
 /// Where a handle of a group drag was at the start.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) struct Start {
-    /// Its unit point.
+    /// How far across its whole axis it was, whatever part of it is shown,
+    /// and its unit height.
     uv: (f64, f64),
     /// Its height's value (engineering units).
     height: Option<f64>,
@@ -1436,8 +1437,12 @@ impl Runtime {
                         let c = self.surface.controls.get(&s)?;
                         let (u, v) = self.handle_uv(c)?;
                         let start = Start {
-                            // (What is outside the window goes along there.)
-                            uv: (self.handle_across(c).or(u).unwrap_or(0.5), v.unwrap_or(0.5)),
+                            uv: (
+                                self.handle_across(c)
+                                    .or(u)
+                                    .map_or(0.5, |u| self.on_the_whole(c, u)),
+                                v.unwrap_or(0.5),
+                            ),
                             height: self.height_value(c),
                         };
                         Some((s, start))
@@ -1818,8 +1823,10 @@ impl Runtime {
             let from = start.map_or(uv, |s| s.uv);
             // Held by the pointer where the range is now.
             let nv = held.map_or(nv, |v| v.clamp(0.0, 1.0));
-            // A key moves what is outside the window from where it is.
-            let nu = match self.handle_across(control) {
+            // Where it is, though the window may have left it behind.
+            let across = self.handle_across(control);
+            // A key moves what is outside the window from there.
+            let nu = match across {
                 Some(u) if matches!(input, Input::Key { .. }) && u != uv.0 => {
                     let (first, last) = self.beyond_window(control);
                     (u + nu - uv.0).clamp(first, last)
@@ -1829,7 +1836,7 @@ impl Runtime {
             let (nu, nv) = match mode {
                 DragMode::Free => (nu, nv),
                 DragMode::XOnly => (nu, uv.1),
-                DragMode::YOnly => (uv.0, nv),
+                DragMode::YOnly => (across.unwrap_or(uv.0), nv),
                 DragMode::Wheel { per_px } => {
                     let last = self.ui.wheel_drag.unwrap_or(nv);
                     self.ui.wheel_drag = Some(nv);
@@ -1853,7 +1860,7 @@ impl Runtime {
                             &mut calls,
                         );
                     }
-                    (uv.0, uv.1)
+                    (across.unwrap_or(uv.0), uv.1)
                 }
             };
             if !matches!(mode, DragMode::Wheel { .. }) {
@@ -1873,7 +1880,7 @@ impl Runtime {
             if let Some((grabbed, starts)) = self.ui.group.clone()
                 && grabbed == id
             {
-                let du = nu - from.0;
+                let du = self.on_the_whole(control, nu) - from.0;
                 let ratio = start
                     .and_then(|s| s.height)
                     .filter(|h| scales && h.abs() > 1e-6)
@@ -1890,9 +1897,8 @@ impl Runtime {
                         continue;
                     }
                     if let Some(oc) = self.surface.controls.get(&other).cloned() {
-                        let (first, last) = self.beyond_window(&oc);
                         let out = Output::SetXy {
-                            x: (su + du).clamp(first, last),
+                            x: self.on_the_part(&oc, (su + du).clamp(0.0, 1.0)),
                             // Past the edge of what is shown, it still
                             // keeps its proportion.
                             y: ratio

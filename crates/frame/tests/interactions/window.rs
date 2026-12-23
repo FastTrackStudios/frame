@@ -367,3 +367,51 @@ fn a_drag_ends_when_a_new_face_has_no_window() {
     ui.wait(50.0);
     assert!(open_gestures(&ui.calls).is_empty());
 }
+
+/// The host may move the window while a selection is dragged.
+#[test]
+fn a_selection_keeps_its_ratio_when_the_window_moves_under_it() {
+    let mut ui = ui(hands());
+    let ids = [ui.instance("handle 1"), ui.instance("handle 2")];
+    ui.rt.select(&ids);
+    let (x, y) = ui.middle("handle 1");
+    ui.press(x, y);
+    ui.drag_to(x + 40.0, y, 4);
+    for (low, high) in [(50.0, 5000.0), (500.0, 20_000.0)] {
+        ui.set("ui/low", low);
+        ui.set("ui/high", high);
+        ui.wait(16.0);
+        ui.drag_to(x + 41.0, y, 2);
+        ui.drag_to(x + 40.0, y, 2);
+        let (first, second) = (ui.real("eq/b1_freq"), ui.real("eq/b2_freq"));
+        // Under the pointer, and the other a tenth of it.
+        near(at(&ui, first), x + 40.0, 0.01);
+        near(second / first, 0.1, 1e-6);
+    }
+    ui.release();
+    assert!(open_gestures(&ui.calls).is_empty());
+}
+
+/// A drag up and down only keeps the frequency, wherever the window goes.
+#[test]
+fn an_upright_drag_is_not_pulled_along_by_the_window() {
+    let (mut c, mut h) = (canvas(), handle());
+    c.window = Some(hands());
+    h.window = Some(window());
+    h.interact.as_mut().unwrap().drag = vec![DragRule {
+        chord: Chord::NONE,
+        mode: DragMode::YOnly,
+        when: None,
+    }];
+    let mut ui = Ui::new(&eq_face(&c, &h, &panel(), ""), catalog());
+    ui.band(1, 1000.0, 0.0);
+    ui.wait(16.0);
+    let (x, y) = ui.middle("handle 1");
+    ui.press(x, y);
+    ui.drag_to(x, y - 10.0, 4);
+    ui.set("ui/low", 2000.0);
+    ui.drag_to(x, y - 20.0, 4);
+    ui.release();
+    near(ui.real("eq/b1_freq"), 1000.0, 1e-3);
+    assert!(ui.real("eq/b1_gain") > 0.5);
+}

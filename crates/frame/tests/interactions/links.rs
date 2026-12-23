@@ -4,7 +4,7 @@
 use crate::common::*;
 use frame::document::proto::NodeId;
 use frame::surface::proto::*;
-use frame::surface::runtime::{Input, Key, Modifiers};
+use frame::surface::runtime::{EngineCall, Input, Key, Modifiers};
 use uuid::Uuid;
 
 fn face(change: impl FnOnce(&mut Interact)) -> Ui {
@@ -327,6 +327,86 @@ fn a_key_on_a_pressed_source_is_over_at_once() {
         }
         ui.release();
         ui.wait(200.0);
+        assert!(open_gestures(&ui.calls).is_empty());
+    }
+}
+
+/// Whether each param's gesture begins once and changes only while open.
+fn in_order(calls: &[EngineCall]) -> bool {
+    let mut open = Vec::new();
+    calls.iter().all(|c| {
+        let EngineCall::SetParam { addr, phase, .. } = c else {
+            return true;
+        };
+        let at = open.iter().position(|a| a == addr);
+        match phase {
+            EditPhase::Begin => open.push(addr.clone()),
+            EditPhase::Change => return at.is_some(),
+            EditPhase::End => {
+                at.map(|i| open.remove(i));
+            }
+        }
+        !(at.is_some() && *phase == EditPhase::Begin)
+    })
+}
+
+/// A param that goes along with one knob, and the knob that is its own.
+#[test]
+fn a_param_goes_with_the_hand_that_is_on_it() {
+    let knob = |i: u128, name: &str, addr: &str, links: Vec<Link>| {
+        let c = Control::new(ControlKind::knob())
+            .bound(Binding::param(addr))
+            .slot(SlotRole::Needle, id(i + 1))
+            .interacting(Interact {
+                links,
+                ..Interact::default()
+            });
+        let needle = el("Frame", id(i + 1), "name=\"needle\" w=2 h=6", None, "");
+        el("Frame", id(i), name, Some(&c), &needle)
+    };
+    let along = vec![link("eq/b1_dyn_range", 1.0)];
+    let body = knob(40, "name=\"lead\" w=40 h=40", "eq/b1_gain", along)
+        + &knob(
+            50,
+            "name=\"own\" x=100 w=40 h=40",
+            "eq/b1_dyn_range",
+            Vec::new(),
+        );
+    let face = "name=\"face\" w=200 h=100";
+    let markup = page(&el("Frame", id(10), face, None, &body));
+    let own = |ui: &mut Ui, up: bool| {
+        let (x, y, t) = (120.0, 20.0, ui.t);
+        let mods = Modifiers::default();
+        let input = if up {
+            Input::Up { x, y, t }
+        } else {
+            Input::Down { x, y, t, mods }
+        };
+        let calls = ui.rt.feed(NodeId(id(50)), input, t);
+        ui.echo(calls);
+    };
+    // Taken in the middle of the drag, or in the hand before it.
+    for before in [false, true] {
+        let mut ui = Ui::new(&markup, eq_catalog());
+        ui.set("eq/b1_gain", 0.0);
+        ui.set("eq/b1_dyn_range", 0.0);
+        if before {
+            own(&mut ui, false);
+        }
+        ui.press(20.0, 20.0);
+        ui.drag_to(20.0, 10.0, 4);
+        let range = ui.real("eq/b1_dyn_range");
+        assert_eq!(range > 0.5, !before, "{range}");
+        if !before {
+            own(&mut ui, false);
+        }
+        ui.drag_to(20.0, 0.0, 4);
+        own(&mut ui, true);
+        ui.drag_to(20.0, -10.0, 4);
+        ui.release();
+        ui.wait(200.0);
+        near(ui.real("eq/b1_dyn_range"), range, 1e-9);
+        assert!(in_order(&ui.calls), "{before}: {:?}", ui.calls);
         assert!(open_gestures(&ui.calls).is_empty());
     }
 }

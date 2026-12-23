@@ -100,6 +100,28 @@ impl Runtime {
         })
     }
 
+    /// The part of a handle's axis that is shown, and the whole of it, where
+    /// they are not the same.
+    fn parts(&self, control: &Control) -> Option<(Axis, Axis)> {
+        let ControlKind::Handle { x_map, .. } = &control.kind else {
+            return None;
+        };
+        self.window_ends(control.window.as_ref()?, &x_map.axis)?;
+        Some((self.seen_axis(control, &x_map.axis), x_map.axis.clone()))
+    }
+
+    /// A handle's unit place on the part shown as a share of its whole axis.
+    pub(super) fn on_the_whole(&self, control: &Control, u: f64) -> f64 {
+        self.parts(control)
+            .map_or(u, |(seen, whole)| whole.to_unit(seen.from_unit(u)))
+    }
+
+    /// The other way: a share of the whole axis on the part shown.
+    pub(super) fn on_the_part(&self, control: &Control, share: f64) -> f64 {
+        self.parts(control)
+            .map_or(share, |(seen, whole)| seen.to_unit(whole.from_unit(share)))
+    }
+
     /// Whether a handle stands outside the part of its axis that is shown.
     /// One in the hand stays at the edge.
     pub(super) fn out_of_window(&self, id: NodeId, control: &Control) -> bool {
