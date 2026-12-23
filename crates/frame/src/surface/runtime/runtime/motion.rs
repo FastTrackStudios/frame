@@ -6,6 +6,8 @@
 //! the render copy — after the controls, so a motion can layer physics on
 //! a part a control already moves.
 
+use std::collections::BTreeMap;
+
 use crate::document::proto::NodeId;
 use crate::document::proto::motion::{FeedRead, Source};
 use crate::motion::runtime::{Animator, Inputs, ShapeFn};
@@ -33,6 +35,13 @@ impl Runtime {
         self.motion.lock().map_or(0, |a| a.len())
     }
 
+    /// How many of them the last frame had to work out: one that stands still
+    /// waits until something it reads changes.
+    #[must_use]
+    pub fn motions_evaluated(&self) -> usize {
+        self.motion.lock().map_or(0, |a| a.evaluated())
+    }
+
     /// Register (or override) a shape provider motions can draw with —
     /// an engine's exact room model under `reverb.room`, say.
     pub fn register_shape(&mut self, name: impl Into<String>, f: ShapeFn) {
@@ -49,7 +58,15 @@ impl Runtime {
         if a.is_empty() {
             return;
         }
-        a.advance(t / 1000.0, &Sampler(self));
+        let shown = |id| scene.node(id).is_some_and(|n| n.visible);
+        a.advance_shown(
+            t / 1000.0,
+            &Sampler {
+                rt: self,
+                was: None,
+            },
+            &shown,
+        );
         a.apply(scene);
     }
 
@@ -76,18 +93,32 @@ pub(super) fn animator(scene: &crate::document::proto::Scene) -> std::sync::Mute
     std::sync::Mutex::new(Animator::new(scene))
 }
 
-struct Sampler<'a>(&'a Runtime);
+pub(super) struct Sampler<'a> {
+    rt: &'a Runtime,
+    /// Values as they were a moment ago.
+    was: Option<&'a BTreeMap<ParamAddr, f64>>,
+}
+
+impl<'a> Sampler<'a> {
+    pub(super) fn before(rt: &'a Runtime, was: &'a BTreeMap<ParamAddr, f64>) -> Self {
+        Self { rt, was: Some(was) }
+    }
+}
 
 impl Inputs for Sampler<'_> {
+    fn stamp(&self) -> Option<(u64, u64)> {
+        Some((self.rt.value_changes, self.rt.stream_frames))
+    }
+
     fn source(&self, source: &Source) -> Option<f64> {
-        let rt = self.0;
+        let rt = self.rt;
         match source {
             Source::Param { addr, normalized } => {
                 let addr = ParamAddr::new(addr.clone());
                 let info = rt.catalog.param(&addr);
-                let norm = rt
-                    .values
-                    .get(&addr)
+                let was = self.was.and_then(|was| was.get(&addr));
+                let norm = was
+                    .or_else(|| rt.values.get(&addr))
                     .copied()
                     .or_else(|| info.map(|p| p.default))?;
                 if *normalized {
@@ -162,12 +193,12 @@ impl Inputs for Sampler<'_> {
     }
 
     fn hover(&self, node: NodeId) -> bool {
-        let rt = self.0;
+        let rt = self.rt;
         rt.hovered.is_some_and(|h| rt.control_of(node) == Some(h))
     }
 
     fn press(&self, node: NodeId) -> bool {
-        let rt = self.0;
+        let rt = self.rt;
         rt.captured.is_some_and(|c| rt.control_of(node) == Some(c))
     }
 }

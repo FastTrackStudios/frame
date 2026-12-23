@@ -940,7 +940,7 @@ impl LiveSurface {
             tx: physical.tx / scale,
             ty: physical.ty / scale,
         };
-        let doc = self.rt.frame(t);
+        let doc = self.rt.frame_page(t, self.page, &[]);
         let mut target = vectors::HostScene(scene);
         let bounds = kurbo::Rect::new(0.0, 0.0, f64::from(w), f64::from(h));
         crate::render::PaintTarget::fill(
@@ -993,7 +993,7 @@ impl LiveSurface {
         self.rt.set_clock(t / 1000.0);
         let view = View::fit(self.content, width.max(1.0), height.max(1.0));
         self.view = view;
-        let doc = self.rt.frame(t);
+        let doc = self.rt.frame_page(t, self.page, &[]);
         let mut target = vectors::HostScene(scene);
         let prims = crate::render::build_scene_primitives_with(
             &doc,
@@ -1051,7 +1051,7 @@ impl LiveSurface {
             tx: physical.tx / scale,
             ty: physical.ty / scale,
         };
-        let doc = self.rt.frame(t);
+        let doc = self.rt.frame_page(t, self.page, &[]);
         let values = self
             .rt
             .surface()

@@ -19,7 +19,7 @@ impl Runtime {
     /// The host lays the new design out and passes its boxes again
     /// ([`Runtime::set_boxes`]).
     pub fn swap_surface(&mut self, surface: Surface) {
-        let mut next = Runtime::new(surface, self.catalog.clone());
+        let mut next = Runtime::new(surface, self.catalog.whole().clone());
         // A drag whose controls are not all still there ends.
         self.settle_into(&mut next, true);
         let same =

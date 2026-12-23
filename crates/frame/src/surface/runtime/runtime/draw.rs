@@ -7,6 +7,7 @@ use crate::document::proto::{NodeId, NodeKind, Op, Prop, Scene, Transform};
 use crate::surface::proto::{Binding, Control, ControlKind, ParamKind, Source, substitute};
 
 use super::Runtime;
+use super::shown::put;
 use crate::surface::runtime::visual::ControlState;
 use crate::surface::runtime::visual_ui::{Interaction, ramp};
 
@@ -123,21 +124,8 @@ impl Runtime {
     }
 
     /// The interaction layer's ops on the render copy.
-    pub(crate) fn frame_ui(&self, scene: &mut Scene) {
+    pub(super) fn frame_ui(&self, scene: &mut Scene, up: Vec<NodeId>) {
         let mut ops: Vec<Op> = Vec::new();
-        // Unused items are not drawn.
-        for tpl in self.expansion.templates.iter().map(|(id, t)| (*id, t)) {
-            for (n, root) in &tpl.1.instances {
-                if !self.item_used(tpl.0, *n) {
-                    ops.push(set(*root, Prop::Visible(false)));
-                }
-            }
-        }
-        for (id, control) in &self.surface.controls {
-            if control.show_if.as_ref().is_some_and(|c| !self.holds(c)) {
-                ops.push(set(*id, Prop::Visible(false)));
-            }
-        }
         // A handle dragged out of its area fades: let go and it's gone.
         if let Some(id) = self.ui.outside
             && let Some(n) = scene.node(id)
@@ -161,15 +149,13 @@ impl Runtime {
                 }
             }
         }
-        // Menus: closed ones hidden, check marks per their conditions.
-        for (id, control) in &self.surface.controls {
-            let ControlKind::Menu { items, .. } = &control.kind else {
+        // Menus: check marks per their conditions.
+        for m in &self.ui.menus {
+            let Some(ControlKind::Menu { items, .. }) =
+                self.surface.controls.get(&m.node).map(|c| &c.kind)
+            else {
                 continue;
             };
-            if !self.ui.menus.iter().any(|m| m.node == *id) {
-                ops.push(set(*id, Prop::Visible(false)));
-                continue;
-            }
             for item in items {
                 let row = NodeId(item.row);
                 if item.enabled.as_ref().is_some_and(|c| !self.holds(c))
@@ -185,14 +171,8 @@ impl Runtime {
                 }
             }
         }
-        // Popovers: down ones hidden; up ones lifted over everything.
-        let up = self.popover_layers();
-        for (id, control) in &self.surface.controls {
-            if matches!(control.kind, ControlKind::Popover { .. }) && !up.contains(id) {
-                ops.push(set(*id, Prop::Visible(false)));
-            }
-        }
-        let _ = scene.transact(ops);
+        put(scene, ops);
+        // Popovers that are up are lifted over everything.
         self.dim_drawing(scene);
         self.draw_transitions(scene);
         self.draw_peaks(scene);
@@ -238,8 +218,9 @@ impl Runtime {
         // The area: the anchor's parent (a handle's plot), and the layer it
         // is drawn in (a repeat instance) — the panel goes in the area's
         // container, before the first child holding a handle.
-        let layer = anchor.and_then(|a| scene.node(a)?.parent);
-        let Some(container) = layer.and_then(|l| scene.node(l)?.parent) else {
+        let full = &self.surface.scene;
+        let layer = anchor.and_then(|a| full.node(a)?.parent);
+        let Some(container) = layer.and_then(|l| full.node(l)?.parent) else {
             self.lift(scene, id);
             return;
         };
@@ -247,21 +228,18 @@ impl Runtime {
             self.lift(scene, id);
             return;
         };
-        let has_handle = |root: NodeId| {
-            scene.walk(root).into_iter().any(|n| {
-                self.surface
-                    .controls
-                    .get(&n)
-                    .is_some_and(|c| matches!(c.kind, ControlKind::Handle { .. }))
-            })
-        };
+        if scene.node(container).is_none() {
+            // Its area is out of sight, and it with it.
+            put(scene, vec![set(id, Prop::Visible(false))]);
+            return;
+        }
         let children = scene
             .node(container)
             .map(|n| n.children.clone())
             .unwrap_or_default();
         let index = children
             .iter()
-            .position(|c| *c != id && has_handle(*c))
+            .position(|c| *c != id && self.index.handled.contains(c))
             .unwrap_or(children.len());
         let Some(node) = scene.node(id) else { return };
         let t = Transform {

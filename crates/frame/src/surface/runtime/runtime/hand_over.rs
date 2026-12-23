@@ -39,6 +39,7 @@ impl Runtime {
     /// `drags` and all of its controls are the same there; a button held by a
     /// key), and leave it the keys that are down and the calls nobody has had.
     pub(super) fn settle_into(&mut self, next: &mut Self, drags: bool) {
+        next.fill_like(self);
         let t = self.now();
         let mut calls = std::mem::take(&mut self.owed);
         let goes_on = drags

@@ -225,6 +225,7 @@ pub struct Embed {
     runtime: Runtime,
     page: NodeId,
     derived: Vec<Derived>,
+    derived_nodes: Vec<NodeId>,
     rebuild_on: Vec<(ParamAddr, f64)>,
     /// Page px per box px (see [`Built::scale`]).
     scale: f64,
@@ -232,6 +233,8 @@ pub struct Embed {
     tier: Tier,
     /// Nodes drawn in the live pass.
     live: HashSet<NodeId>,
+    /// What the runtime's tree was when `live` was worked out.
+    tree: u64,
     /// The record pass needs repainting.
     dirty: bool,
     /// The last record pass was drawn mid-transition.
@@ -280,11 +283,13 @@ impl Embed {
             runtime,
             page: built.page,
             derived: built.derived,
+            derived_nodes: Vec::new(),
             scale: built.scale,
             rebuild_on: Vec::new(),
             size,
             tier: Tier::at(size.0),
             live: HashSet::new(),
+            tree: 0,
             dirty: true,
             transitioning: false,
             pressed: false,
@@ -465,7 +470,8 @@ impl Embed {
                     )
                 })
                 .collect();
-        self.live = live_nodes(self.runtime.surface());
+        self.derived_nodes = self.derived.iter().map(|d| d.node).collect();
+        self.look_again();
         self.runtime.set_boxes(boxes);
         for (addr, v) in &mut self.rebuild_on {
             *v = self.runtime.real(addr).unwrap_or(f64::NAN);
@@ -473,8 +479,17 @@ impl Embed {
         self.dirty = true;
     }
 
+    /// Work out what the live pass draws, for the tree as it is.
+    fn look_again(&mut self) {
+        self.live = live_nodes(self.runtime.surface());
+        self.tree = self.runtime.tree_changes();
+    }
+
     /// Relayout if a param the layout depends on moved (never mid-gesture).
     fn settle(&mut self) {
+        if self.tree != self.runtime.tree_changes() {
+            self.look_again();
+        }
         if self.pressed {
             return;
         }
@@ -515,6 +530,9 @@ impl Embed {
     /// Flush coalesced edits (call once a frame while a gesture is live).
     pub fn poll(&mut self, t: f64) -> Vec<EngineCall> {
         let calls = self.runtime.poll(t);
+        if self.tree != self.runtime.tree_changes() {
+            self.look_again();
+        }
         // A transition draws until it has been drawn at rest.
         if !calls.is_empty() || self.transitioning || self.runtime.transitioning() {
             self.dirty = true;
@@ -545,7 +563,7 @@ impl Embed {
     }
 
     fn frame(&self, t: f64) -> Scene {
-        let mut scene = self.runtime.frame(t);
+        let mut scene = self.runtime.frame_page(t, self.page, &self.derived_nodes);
         if !self.derived.is_empty() {
             let values = self.values();
             for d in &self.derived {
@@ -754,6 +772,9 @@ impl Embed {
         if !out.calls.is_empty() || self.runtime.ui_mark() != before {
             out.redraw = true;
             self.dirty = true;
+        }
+        if self.tree != self.runtime.tree_changes() {
+            self.look_again();
         }
         if !self.pressed {
             let before = self.builds;

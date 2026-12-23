@@ -61,6 +61,9 @@ pub mod ui;
 pub mod text;
 // Drawing the interaction layer: visibility, floating panels, menus.
 mod draw;
+mod fill;
+mod index;
+mod shown;
 // Popovers over time: fades, delays, holding still while used.
 mod presence;
 // Freehand drawing on a canvas.
@@ -150,7 +153,12 @@ impl std::ops::Deref for Fed {
 
 pub struct Runtime {
     surface: Surface,
-    catalog: Catalog,
+    catalog: index::Listed,
+    /// What only changes with the tree.
+    index: index::Index,
+    tree_changes: u64,
+    /// Moves whenever a value may have.
+    value_changes: u64,
     values: BTreeMap<ParamAddr, f64>,
     streams: HashMap<EntryId, Fed>,
     /// Ballistics per (control, stream, channel): a switched meter keeps
@@ -238,31 +246,14 @@ impl Runtime {
             .map(|(id, c)| (*id, Gesture::of(c)))
             .collect();
         let motion = motion::animator(&surface.scene);
-        let presences = surface
-            .controls
-            .iter()
-            .filter(|(_, c)| c.presence.is_some())
-            .map(|(id, _)| *id)
-            .collect();
-        let peakers = surface
-            .controls
-            .iter()
-            .filter(|(_, c)| c.peaks.is_some())
-            .map(|(id, _)| *id)
-            .collect();
-        let drawers = surface
-            .controls
-            .iter()
-            .filter(|(_, c)| c.draw.is_some())
-            .map(|(id, _)| *id)
-            .collect();
-        let transitions = Self::transitions_of(surface.controls.iter());
-        let eased = Self::eased_zooms(surface.controls.iter());
-        Self {
-            eased,
+        let mut made = Self {
+            eased: Vec::new(),
             spans: HashMap::new(),
+            index: index::Index::default(),
+            tree_changes: 0,
+            catalog: index::Listed::new(catalog),
+            value_changes: 0,
             surface,
-            catalog,
             values,
             streams: HashMap::new(),
             meters: HashMap::new(),
@@ -276,8 +267,8 @@ impl Runtime {
             histories: HashMap::new(),
             curves: CurveRegistry::builtin(),
             fits: crate::surface::runtime::fit::FitRegistry::builtin(),
-            drawers,
-            peakers,
+            drawers: Vec::new(),
+            peakers: Vec::new(),
             peak_scratch: Default::default(),
             stream_frames: 0,
             curve_cache: Mutex::new(CurveCache::default()),
@@ -290,12 +281,15 @@ impl Runtime {
             text_measure: None,
             clock_s: 0.0,
             now: std::sync::atomic::AtomicU64::new(0.0f64.to_bits()),
-            presences,
-            transitions,
+            presences: Vec::new(),
+            transitions: Vec::new(),
             tails: None,
             key_ups: false,
             owed: Vec::new(),
-        }
+        };
+        made.list();
+        made.fill_shown(&BTreeMap::new());
+        made
     }
 
     /// Note the time and what the interface does at it: call before and
@@ -307,6 +301,7 @@ impl Runtime {
         self.step_presence();
         self.step_drawing();
         self.step_peaks();
+        self.fill_shown(&BTreeMap::new());
     }
 
     /// Whether the interface itself is moving (a popover fading, a range easing),
@@ -391,7 +386,7 @@ impl Runtime {
 
     #[must_use]
     pub fn catalog(&self) -> &Catalog {
-        &self.catalog
+        self.catalog.whole()
     }
 
     /// The boxes of control nodes from the host's layout pass, for hit
@@ -458,9 +453,15 @@ impl Runtime {
     }
 
     pub fn apply_values(&mut self, values: impl IntoIterator<Item = ParamValue>) {
+        self.value_changes += 1;
+        let mut was = BTreeMap::new();
         for v in values {
-            self.values.insert(v.addr, v.value);
+            let old = self.values.insert(v.addr.clone(), v.value);
+            if let Some(old) = old.filter(|old| *old != v.value) {
+                was.entry(v.addr).or_insert(old);
+            }
         }
+        self.fill_shown(&was);
         self.advance_ui(self.now());
     }
 
@@ -471,7 +472,10 @@ impl Runtime {
             _ => None,
         };
         if let Some(sense) = sense {
-            for (id, control) in &self.surface.controls {
+            for id in self.index.fed(&frame.id) {
+                let Some(control) = self.surface.controls.get(id) else {
+                    continue;
+                };
                 // Every stream the control can show: its binding's, and
                 // each tap its meter switch can select.
                 let bound = match &control.binding {
@@ -507,7 +511,10 @@ impl Runtime {
             .catalog
             .stream(&frame.id)
             .is_some_and(|s| s.kind.is_series());
-        for (id, control) in &self.surface.controls {
+        for id in self.index.fed(&frame.id) {
+            let Some(control) = self.surface.controls.get(id) else {
+                continue;
+            };
             let ControlKind::Plot {
                 x: Axis::Time { len },
                 ..
@@ -1191,37 +1198,21 @@ impl Runtime {
         if let Some(id) = self.hit_floating(x, y) {
             return Some(id);
         }
-        let order = self.surface.scene.walk(self.surface.scene.root);
-        let under = |id: &NodeId, handles: bool| {
-            let (x, y) = self.local(*id, x, y);
-            self.surface.controls.get(id).is_some_and(|c| {
-                c.kind.is_input()
-                    && matches!(c.kind, ControlKind::Handle { .. }) == handles
-                    && self.hit_box_of(*id, c).is_some_and(|b| {
-                        x >= b.x && y >= b.y && x <= b.x + b.width && y <= b.y + b.height
-                    })
-                    && self.floating_root(*id).is_none()
-                    && self.hittable(*id, c)
-            })
+        let root = self.surface.scene.root;
+        let under = |id: NodeId, c: &Control| {
+            let (x, y) = self.local(id, x, y);
+            c.kind.is_input()
+                && self.hit_box_of(id, c).is_some_and(|b| {
+                    x >= b.x && y >= b.y && x <= b.x + b.width && y <= b.y + b.height
+                })
+                && self.hittable(id, c)
         };
         // Handles are drawn over a docked panel, and hit first.
-        if let Some(id) = order.iter().rev().find(|id| under(id, true)) {
-            return Some(*id);
-        }
-        if let Some(id) = self.hit_floating_where(x, y, true) {
-            return Some(id);
-        }
-        order.into_iter().rev().find(|id| {
-            let (x, y) = self.local(*id, x, y);
-            self.surface.controls.get(id).is_some_and(|c| {
-                c.kind.is_input()
-                    && self.hit_box_of(*id, c).is_some_and(|b| {
-                        x >= b.x && y >= b.y && x <= b.x + b.width && y <= b.y + b.height
-                    })
-                    && self.floating_root(*id).is_none()
-                    && self.hittable(*id, c)
-            })
+        self.topmost(root, false, &|id, c| {
+            matches!(c.kind, ControlKind::Handle { .. }) && under(id, c)
         })
+        .or_else(|| self.hit_floating_where(x, y, true))
+        .or_else(|| self.topmost(root, false, &under))
     }
 
     /// Feed pointer input at time `t` (ms). A control captures the pointer
@@ -1504,7 +1495,11 @@ impl Runtime {
             value = p.range.quantize(value);
         }
         // Optimistic: show the edit immediately; the engine echo confirms.
-        self.values.insert(addr.clone(), value);
+        self.value_changes += 1;
+        let old = self.values.insert(addr.clone(), value);
+        if let Some(old) = old.filter(|old| *old != value) {
+            self.fill_shown(&BTreeMap::from([(addr.clone(), old)]));
+        }
         calls.extend(
             self.coalescer
                 .push(addr.clone(), value, phase, t)
@@ -1723,28 +1718,6 @@ impl Runtime {
                 ..ControlState::default()
             },
         }
-    }
-
-    /// The scene to draw at time `t` (ms): the design with every control's
-    /// slots driven by its current state.
-    #[must_use]
-    pub fn frame(&self, t: f64) -> Scene {
-        self.set_now(t);
-        let mut scene = self.surface.scene.clone();
-        for (id, control) in &self.surface.controls {
-            // Nothing to drive in an unused item or a closed popover.
-            if !self.drawn(*id) {
-                continue;
-            }
-            let state = self.state(*id, control, t);
-            let ops = control_ops(&self.surface.scene, *id, control, &state);
-            // Slot ops only touch existing nodes; a failure means a dangling
-            // slot, which lint reports — skip that control rather than abort.
-            let _ = scene.transact(ops);
-        }
-        self.animate(&mut scene, t);
-        self.frame_ui(&mut scene);
-        scene
     }
 
     /// Whether any control needs redrawing over time (meters falling,

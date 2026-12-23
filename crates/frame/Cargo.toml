@@ -94,6 +94,11 @@ path = "examples/face_bench.rs"
 required-features = ["live"]
 
 [[example]]
+name = "hidden_bench"
+path = "examples/hidden_bench.rs"
+required-features = ["cpu", "embed", "io", "runtime"]
+
+[[example]]
 name = "face_frames"
 path = "examples/face_frames.rs"
 required-features = ["live"]

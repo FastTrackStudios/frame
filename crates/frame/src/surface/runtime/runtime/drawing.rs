@@ -303,6 +303,7 @@ impl Runtime {
         if let Some(prefix) = tpl.family_prefix(n) {
             let family: Vec<(ParamAddr, f64, bool)> = self
                 .catalog
+                .whole()
                 .params
                 .iter()
                 .filter(|p| p.addr.0.starts_with(&prefix))

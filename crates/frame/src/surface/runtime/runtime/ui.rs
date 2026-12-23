@@ -632,21 +632,9 @@ impl Runtime {
     /// [`POPOVER_HOLD_MS`] after the pointer leaves it.
     pub(crate) fn track_docked(&mut self, at: Option<(f64, f64)>, t: f64) {
         self.ui.clock = t;
-        let docked: Vec<NodeId> = self
-            .surface
-            .controls
-            .iter()
-            .filter(|(_, c)| {
-                matches!(
-                    c.kind,
-                    ControlKind::Popover {
-                        placement: Placement::DockBottom | Placement::DockTop,
-                        ..
-                    }
-                )
-            })
-            .map(|(id, _)| *id)
-            .collect();
+        let mut docked: Vec<NodeId> = self.index.popovers.clone();
+        docked.retain(|id| self.is_docked(*id));
+        docked.sort_unstable();
         let mut under = None;
         for id in docked {
             let Some((x, y)) = self.popover_origin(id) else {
@@ -744,32 +732,29 @@ impl Runtime {
         roots.extend(pops);
         for root in roots {
             let (dx, dy) = self.displacement(root);
-            let order = self.surface.scene.walk(root);
-            let hit = order.into_iter().rev().find(|id| {
-                self.surface.controls.get(id).is_some_and(|c| {
-                    // A popover's own box blocks what is under it — not a
-                    // label riding a handle.
-                    (c.kind.is_input()
-                        && !matches!(
-                            c.kind,
-                            ControlKind::Popover {
-                                show: Show::Always,
-                                ..
-                            }
-                        ))
-                        && self.hittable(*id, c)
-                        && self.box_of(*id).is_some_and(|b| {
-                            inside(
-                                &Bounds {
-                                    x: b.x + dx,
-                                    y: b.y + dy,
-                                    ..b
-                                },
-                                x,
-                                y,
-                            )
-                        })
-                })
+            let hit = self.topmost(root, true, &|id, c| {
+                // A popover's own box blocks what is under it — not a
+                // label riding a handle.
+                (c.kind.is_input()
+                    && !matches!(
+                        c.kind,
+                        ControlKind::Popover {
+                            show: Show::Always,
+                            ..
+                        }
+                    ))
+                    && self.box_of(id).is_some_and(|b| {
+                        inside(
+                            &Bounds {
+                                x: b.x + dx,
+                                y: b.y + dy,
+                                ..b
+                            },
+                            x,
+                            y,
+                        )
+                    })
+                    && self.hittable(id, c)
             });
             if hit.is_some() {
                 return hit;
@@ -780,10 +765,9 @@ impl Runtime {
 
     /// Popovers up now, in paint order (labels first, then panels).
     pub(crate) fn popover_layers(&self) -> Vec<NodeId> {
-        let order = self.surface.scene.walk(self.surface.scene.root);
         let mut always = Vec::new();
         let mut rest = Vec::new();
-        for id in order {
+        for id in self.index.popovers.iter().copied() {
             let Some(c) = self.surface.controls.get(&id) else {
                 continue;
             };

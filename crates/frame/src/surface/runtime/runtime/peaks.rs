@@ -386,7 +386,7 @@ impl Runtime {
                     ));
                 }
             }
-            let _ = scene.transact(ops);
+            super::shown::put(scene, ops);
             if k > 0.0 {
                 let dims = rule.dim.iter().map(|d| (NodeId(d.node), d.opacity));
                 super::drawing::fade(scene, dims, k);

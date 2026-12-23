@@ -464,6 +464,9 @@ holds, and back when it does not, with other nodes fading on their own times:
   canvas's dB by a choice param, instead of `min` and `max`.
 - `{"CycleBack":{"addr":"…"}}`: a choice's previous option.
 - `{n}` works in the motions of a `Repeat`'s nodes.
+- What is out of sight costs next to nothing: put rarely seen parts in a
+  `Repeat` with `used`, a popover, or under a `show_if`. An item is made when it
+  is first shown.
 
 ## Motion (animation)
 
