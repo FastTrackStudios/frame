@@ -1,6 +1,6 @@
 //! Live reload: replace the design under a running surface.
 
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 use std::mem::take;
 
 use crate::document::proto::NodeId;
@@ -79,5 +79,7 @@ impl Runtime {
         ui.loose_keys = take(&mut next.ui.loose_keys);
         next.ui = ui;
         *self = next;
+        // An item that is new here may be on already.
+        self.fill_shown(&BTreeMap::new());
     }
 }

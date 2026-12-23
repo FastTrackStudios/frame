@@ -585,6 +585,10 @@ impl Animator {
                 self.work_out(i, t, 0.0, 0);
             }
         }
+        // The next frame has seen none of this: what changed since the last
+        // one is still to be found out.
+        self.samples.fill(None);
+        self.stamp = None;
     }
 
     /// How many motions the last [`Self::advance`] had to work out: one that

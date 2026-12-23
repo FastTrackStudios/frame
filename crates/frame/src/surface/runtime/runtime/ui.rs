@@ -965,11 +965,28 @@ impl Runtime {
 
     /// Point context `root` at item `n` (fresh gestures for its controls).
     pub(crate) fn rebind(&mut self, root: NodeId, n: u32) {
+        let bound = |rt: &Self, id: &NodeId| {
+            let control = rt.surface.controls.get(id)?;
+            control.binding.clone()
+        };
+        let drawn = self.histories.keys();
+        let drawn: Vec<_> = drawn.map(|id| (*id, bound(self, id))).collect();
         if bind_context(&mut self.surface, &mut self.expansion, root, n) {
             for id in self.surface.scene.walk(root) {
                 if let Some(c) = self.surface.controls.get(&id) {
                     self.gestures.insert(id, Gesture::of(c));
                 }
+            }
+            // What a history has drawn of another item is not this one's.
+            for (id, was) in drawn {
+                if bound(self, &id) != was {
+                    self.histories.remove(&id);
+                }
+            }
+            // Its meters, histories and tails hear other feeds now.
+            self.list();
+            if self.tails.is_some() {
+                self.find_tails();
             }
         }
     }
