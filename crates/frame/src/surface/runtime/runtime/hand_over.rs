@@ -14,7 +14,10 @@ impl Runtime {
         let Some(id) = self.captured else {
             return Vec::new();
         };
-        let calls = self.feed(id, Input::Cancel { t }, t);
+        let calls = match self.drop_window(Input::Up { x: 0.0, y: 0.0, t }, t) {
+            Some(calls) => calls,
+            None => self.feed(id, Input::Cancel { t }, t),
+        };
         self.captured = None;
         self.ui.group = None;
         self.ui.wheel_drag = None;

@@ -153,6 +153,8 @@ pub(crate) struct Ui {
     pub drawing: Option<super::drawing::Drawing>,
     /// How far each drawn-on canvas has dimmed the rest.
     pub dims: HashMap<NodeId, super::ramp::Ramp>,
+    /// A canvas's axis in the hand.
+    pub window: Option<super::window::WindowDrag>,
     /// A drag on a range that grows.
     pub reach: Option<super::zoom::Reach>,
     /// Popovers with a [`Presence`](crate::surface::proto::Presence): what
@@ -349,6 +351,12 @@ impl Runtime {
         self.real(&cond.addr).is_some_and(|v| cond.test(v))
     }
 
+    /// Whether a control is not there now: its `show_if` fails, or it stands
+    /// outside its window.
+    pub(super) fn put_away(&self, id: NodeId, c: &Control) -> bool {
+        c.show_if.as_ref().is_some_and(|cond| !self.holds(cond)) || self.out_of_window(id, c)
+    }
+
     /// Whether node `id` is drawn: not in a template, not in an unused
     /// item, not under a failing `show_if`, not in a closed popover/menu.
     #[must_use]
@@ -372,11 +380,7 @@ impl Runtime {
                 return false;
             }
             if let Some(control) = self.surface.controls.get(&c) {
-                if control
-                    .show_if
-                    .as_ref()
-                    .is_some_and(|cond| !self.holds(cond))
-                {
+                if self.put_away(c, control) {
                     return false;
                 }
                 match control.kind {
@@ -810,7 +814,7 @@ impl Runtime {
                 .surface
                 .controls
                 .get(&id)
-                .is_none_or(|c| c.show_if.as_ref().is_none_or(|cond| self.holds(cond)))
+                .is_none_or(|c| !self.put_away(id, c))
             && self.surface.scene.node(id).is_some_and(|n| n.visible)
     }
 
@@ -822,7 +826,7 @@ impl Runtime {
         {
             return false;
         }
-        self.is_shown(id)
+        !Self::only_marks(c) && self.is_shown(id)
     }
 
     // ── selection ─────────────────────────────────────────────────────────
@@ -1191,7 +1195,7 @@ impl Runtime {
         let resolve = |a: &ParamAddr| ParamAddr::new(crate::surface::proto::substitute(&a.0, n));
         let y_axis = self.zoomed_axis(&control, y);
         let (xv, yv) = (
-            x.from_unit(u.clamp(0.0, 1.0)),
+            self.seen_axis(&control, x).from_unit(u.clamp(0.0, 1.0)),
             y_axis.from_unit(v.clamp(0.0, 1.0)),
         );
         let zone = rule.zone(xv, v).cloned();
@@ -1332,6 +1336,12 @@ impl Runtime {
             return calls;
         };
         match &control.kind {
+            ControlKind::Canvas { .. }
+                if control.window.is_some()
+                    && self.grab_window(id, (x, y), mods, t, &mut calls) =>
+            {
+                return calls;
+            }
             ControlKind::Canvas { .. } if self.grab_peak(id, x, y) => return calls,
             ControlKind::Canvas { .. } => {
                 let base = if mods.fine {
@@ -1448,6 +1458,9 @@ impl Runtime {
         if self.go_on_drawing(x, y) {
             return Vec::new();
         }
+        if let Some(calls) = self.drag_window(x, y, t) {
+            return calls;
+        }
         if let Some(m) = &mut self.ui.marquee {
             m.to = (x, y);
             let (x0, x1) = (m.from.0.min(x), m.from.0.max(x));
@@ -1535,6 +1548,10 @@ impl Runtime {
             self.captured = None;
             return self.end_drawing(input, t);
         }
+        if let Some(calls) = self.drop_window(input, t) {
+            self.captured = None;
+            return calls;
+        }
         let inert = press.as_ref().is_some_and(|p| p.inert);
         if !inert {
             calls.extend(self.feed(id, input, t));
@@ -1582,6 +1599,9 @@ impl Runtime {
             return Vec::new();
         };
         if let ControlKind::Canvas { .. } = control.kind {
+            if let Some(calls) = self.whole_window(id, t) {
+                return calls;
+            }
             self.ui.marquee = None;
             let Some(p) = self.ui.press.clone() else {
                 return Vec::new();

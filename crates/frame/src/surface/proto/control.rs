@@ -13,7 +13,7 @@ use uuid::Uuid;
 use crate::surface::proto::behavior::{CurveRef, DrawRule, PeakRule, Presence, Uses};
 use crate::surface::proto::curve::Curve;
 use crate::surface::proto::interact::{
-    AddRule, ClickAction, Command, Condition, Interact, MenuItem, Placement, Show, Zoom,
+    AddRule, ClickAction, Command, Condition, Interact, MenuItem, Placement, Show, Window, Zoom,
 };
 use crate::surface::proto::param::{
     Catalog, EntryId, ParamAddr, ParamKind, StreamKind, ValueFormat,
@@ -775,6 +775,11 @@ pub struct Control {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[facet(default)]
     pub arc_from: Option<f64>,
+    /// The part of its horizontal axis that is shown (canvases, curves,
+    /// plots, handles).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[facet(default)]
+    pub window: Option<Window>,
     /// Which items of a `Repeat` are there, by their values.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[facet(default)]
@@ -867,6 +872,7 @@ impl Control {
             samples: None,
             to_edges: false,
             arc_from: None,
+            window: None,
             uses: None,
         }
     }
@@ -1015,6 +1021,9 @@ impl Control {
         }
         if let Some(z) = &self.zoom {
             out.push(&z.param);
+        }
+        if let Some(w) = &self.window {
+            out.extend([&w.low, &w.high]);
         }
         if let Some(u) = &self.uses {
             out.extend(u.when.iter().map(|c| &c.addr));
@@ -1207,7 +1216,8 @@ impl Control {
                 y_map,
             } => {
                 let bound: Vec<&Binding> = [x, y, wheel].into_iter().flatten().collect();
-                if bound.is_empty() {
+                // A line over a windowed axis has nothing to drag.
+                if bound.is_empty() && self.window.is_none() {
                     issues.push(BindingIssue::Unbound);
                 }
                 for b in bound {

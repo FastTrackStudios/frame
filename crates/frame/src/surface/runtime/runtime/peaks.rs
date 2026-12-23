@@ -151,10 +151,14 @@ impl Runtime {
             return;
         };
         let n = values.len() as f64;
+        let x = self.seen_axis(control, x);
         out.extend(values.iter().enumerate().map(|(i, v)| {
             let f = f_min * (f_max / f_min).powf((i as f64 + 0.5) / n);
             (x.to_unit(f), *v)
         }));
+        if control.window.is_some() {
+            out.retain(|p| (0.0..=1.0).contains(&p.0));
+        }
     }
 
     /// The marker of `canvas` within reach of (`x`, `y`).
@@ -400,7 +404,7 @@ impl Runtime {
         let ControlKind::Canvas { x, add, .. } = &control.kind else {
             return None;
         };
-        let value = x.from_unit(u);
+        let value = self.seen_axis(control, x).from_unit(u);
         let info = add
             .as_ref()
             .and_then(|r| {

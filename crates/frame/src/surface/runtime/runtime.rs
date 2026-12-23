@@ -74,6 +74,7 @@ mod peaks;
 mod ramp;
 // Vertical ranges over time, and grown by a drag.
 mod transition;
+mod window;
 mod zoom;
 // Shader nodes' live inputs.
 mod hand_over;
@@ -707,6 +708,7 @@ impl Runtime {
                 };
                 let n = values.len();
                 let last = (n.max(2) - 1) as f64;
+                let seen = &self.seen_axis(control, x);
                 let mut points: Vec<(f64, f64)> = values
                     .iter()
                     .enumerate()
@@ -715,7 +717,10 @@ impl Runtime {
                             // Log-spaced bins (centred in their slice of the
                             // feed's band), placed on this axis.
                             (Axis::Log { .. }, Some((lo, hi))) => {
-                                x.to_unit(lo * (hi / lo).powf((i as f64 + 0.5) / n as f64))
+                                seen.to_unit(lo * (hi / lo).powf((i as f64 + 0.5) / n as f64))
+                            }
+                            _ if control.window.is_some() => {
+                                seen.to_unit(x.from_unit(i as f64 / last))
                             }
                             _ => i as f64 / last,
                         };
@@ -729,6 +734,9 @@ impl Runtime {
                     if let Some(last) = points.last().copied().filter(|p| p.0 < 1.0) {
                         points.push((1.0, last.1));
                     }
+                }
+                if control.window.is_some() {
+                    window::cut(&mut points);
                 }
                 points
             }
@@ -886,14 +894,21 @@ impl Runtime {
         else {
             return None;
         };
+        let x = &self.seen_axis(control, x);
+        let line = |s: &Series, y: &PlotRange| {
+            let points = s.points.iter();
+            let mut points = points
+                .map(|(px, py)| (x.to_unit(*px), y.to_unit(*py)))
+                .collect();
+            if control.window.is_some() {
+                window::cut(&mut points);
+            }
+            points
+        };
         let all = self.curve_series(provider, inputs, x, control.samples)?;
         let s = pick(&all, series.as_deref())?;
         let y = &self.zoomed_range(control, y);
-        let points: Vec<(f64, f64)> = s
-            .points
-            .iter()
-            .map(|(px, py)| (x.to_unit(*px), y.to_unit(*py)))
-            .collect();
+        let points: Vec<(f64, f64)> = line(s, y);
         let other = control.between.as_ref().map(|b| {
             let name = b.provider.as_deref().unwrap_or(provider);
             let args = if b.inputs.is_empty() {
@@ -903,12 +918,7 @@ impl Runtime {
             };
             let all = self.curve_series(name, args, x, control.samples);
             let s = all.as_ref().and_then(|a| pick(a, b.series.as_deref()));
-            Arc::new(s.map_or_else(Vec::new, |s| {
-                s.points
-                    .iter()
-                    .map(|(px, py)| (x.to_unit(*px), y.to_unit(*py)))
-                    .collect()
-            }))
+            Arc::new(s.map_or_else(Vec::new, |s| line(s, y)))
         });
         let marker = inputs.iter().find(|i| i.name == "marker").and_then(|m| {
             let at = match &m.source {
@@ -917,7 +927,11 @@ impl Runtime {
                 InputSource::Const { value } => Some(*value),
                 InputSource::Feed { .. } => None,
             }?;
-            let u = x.to_unit(at).clamp(0.0, 1.0);
+            let u = x.to_unit(at);
+            if control.window.is_some() && !(0.0..=1.0).contains(&u) {
+                return None;
+            }
+            let u = u.clamp(0.0, 1.0);
             let v = plot::sample(&points, u)?;
             Some((u, v))
         });
@@ -951,6 +965,12 @@ impl Runtime {
 
     /// One handle axis's place (unit), or `None` when it doesn't move.
     fn handle_axis(&self, b: Option<&Binding>, map: &HandleAxis) -> Option<f64> {
+        let u = self.handle_place(b, map, &map.axis)?;
+        Some(u.clamp(0.0, 1.0))
+    }
+
+    /// [`Self::handle_axis`] on `axis`, beyond its ends too.
+    fn handle_place(&self, b: Option<&Binding>, map: &HandleAxis, axis: &Axis) -> Option<f64> {
         if !map.follows(b.is_some()) {
             return None;
         }
@@ -960,7 +980,7 @@ impl Runtime {
         };
         let after: f64 = map.after.iter().filter_map(|a| self.real(a)).sum();
         let bound = bound * self.share(map);
-        Some(map.axis.to_unit(bound + after + map.shift).clamp(0.0, 1.0))
+        Some(axis.to_unit(bound + after + map.shift))
     }
 
     /// The value a handle's height stands for (engineering units).
@@ -1000,8 +1020,10 @@ impl Runtime {
             axis: self.zoomed_axis(control, &y_map.axis),
             ..y_map.clone()
         };
+        let across = &self.seen_axis(control, &x_map.axis);
         Some((
-            self.handle_axis(x.as_ref(), x_map),
+            self.handle_place(x.as_ref(), x_map, across)
+                .map(|u| u.clamp(0.0, 1.0)),
             self.handle_axis(y.as_ref(), y_map),
         ))
     }
@@ -1090,6 +1112,10 @@ impl Runtime {
                 let y_map = &HandleAxis {
                     axis: self.zoomed_axis(control, &y_map.axis),
                     ..y_map.clone()
+                };
+                let x_map = &HandleAxis {
+                    axis: self.seen_axis(control, &x_map.axis),
+                    ..x_map.clone()
                 };
                 for (b, map, unit) in [(x, x_map, u), (y, y_map, v)] {
                     let Some(
@@ -1339,6 +1365,12 @@ impl Runtime {
             }
             other => other,
         };
+        if let Input::Wheel { notches, mods } = input
+            && control.window.is_some()
+            && let Some(calls) = self.wheel_window(id, notches, mods, t)
+        {
+            return calls;
+        }
         if let Some((u, v)) = self.handle_uv(&control) {
             let area = self.handle_area(id);
             // An unmoving axis drags nothing; start it mid-way.

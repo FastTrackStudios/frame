@@ -391,6 +391,58 @@ impl Zoom {
     }
 }
 
+/// The part of a horizontal axis that is shown: from the value of `low` to
+/// that of `high` (in the axis's units, Hz), both params, so a host keeps and
+/// automates them like any other. Give the same one to every control over
+/// that axis: canvases, curves, plots and handles. Where the two are missing,
+/// alike or the wrong way round, all of the axis is shown.
+///
+/// A handle outside it is neither drawn nor pressed; the line of a grid is a
+/// handle without a binding whose `x_map.shift` is its frequency.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Facet)]
+pub struct Window {
+    pub low: ParamAddr,
+    pub high: ParamAddr,
+    /// The narrowest it gets, as a share of the axis (of its octaves, where
+    /// it is a frequency's).
+    #[serde(default = "least")]
+    #[facet(default = least())]
+    pub least: f64,
+    /// On a canvas: the wheel with these keys makes it narrower or wider
+    /// about the pointer.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[facet(default)]
+    pub wheel: Option<Chord>,
+    /// On a canvas: the wheel with these keys moves it along.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[facet(default)]
+    pub pan: Option<Chord>,
+    /// On a canvas: a drag with these keys moves it along, and up or down
+    /// makes it narrower or wider. A double-click with them shows all of it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[facet(default)]
+    pub drag: Option<Chord>,
+}
+
+fn least() -> f64 {
+    0.05
+}
+
+impl Window {
+    /// A window that only follows its params.
+    #[must_use]
+    pub fn new(low: impl Into<String>, high: impl Into<String>) -> Self {
+        Self {
+            low: ParamAddr::new(low),
+            high: ParamAddr::new(high),
+            least: least(),
+            wheel: None,
+            pan: None,
+            drag: None,
+        }
+    }
+}
+
 /// Everything a control does beyond its kind's gesture. All optional.
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize, Facet)]
 pub struct Interact {

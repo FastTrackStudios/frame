@@ -182,7 +182,11 @@ impl Runtime {
         let ControlKind::Canvas { x, y, .. } = &control.kind else {
             return Vec::new();
         };
-        let (x, y, rule) = (x.clone(), self.zoomed_axis(control, y), rule.clone());
+        let (x, y, rule) = (
+            self.seen_axis(control, x),
+            self.zoomed_axis(control, y),
+            rule.clone(),
+        );
         let path: Vec<PathPoint> = d
             .path()
             .into_iter()

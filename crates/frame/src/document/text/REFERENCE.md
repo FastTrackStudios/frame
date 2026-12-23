@@ -459,6 +459,26 @@ holds, and back when it does not, with other nodes fading on their own times:
 - A menu row's `enabled` (a condition): dimmed and not to be picked while it
   does not hold.
 
+### A part of a frequency axis (`window`)
+
+An axis that zooms and pans: from the value of `low` to that of `high`, two
+params in the axis's units. Give it to every control over the axis: the canvas,
+its curves, plots and handles.
+
+```jsx
+"window":{"low":"eq/view_low","high":"eq/view_high","least":0.05,"wheel":{},"pan":{"shift":true},"drag":{"option":true}}
+```
+
+- `wheel`, `pan`, `drag` (canvases): the keys (`{}`: none) with which the wheel
+  zooms about the pointer, the wheel moves along, and a drag does both: what was
+  pressed stays under the pointer, up is closer. A double-click with the keys of
+  `drag` shows all of it. A strip under the plot with `"drag":{}` is a ruler.
+- `least`: the narrowest, as a share of the axis (of its octaves).
+- Curves are worked out over the part shown; lines are cut at its edges. A
+  handle outside it is not there; one in the hand stops at the edge.
+- The lines of a grid that go along: a `Handle` with no bindings, its
+  frequency as `x_map.shift` and the same `window`. It takes no presses.
+
 ### Items that are there by their values (`uses`)
 
 A `Repeat` whose items have no switch of their own: an item is there while any

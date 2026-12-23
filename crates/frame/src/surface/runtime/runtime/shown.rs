@@ -122,7 +122,7 @@ impl Runtime {
             return true;
         }
         self.surface.controls.get(&id).is_some_and(|c| {
-            c.show_if.as_ref().is_some_and(|cond| !self.holds(cond))
+            self.put_away(id, c)
                 || matches!(
                     c.kind,
                     ControlKind::Popover { .. } | ControlKind::Menu { .. }

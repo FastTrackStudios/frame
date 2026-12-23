@@ -71,7 +71,15 @@ impl Runtime {
                     }),
                 _ => None,
             };
-            let at = match (self.handle_uv(control), curve_at) {
+            // The colour of a place on the whole axis, however much is seen.
+            let on_axis = match &control.kind {
+                ControlKind::Handle { x, x_map, .. } if control.window.is_some() => {
+                    self.handle_axis(x.as_ref(), x_map)
+                }
+                _ => None,
+            };
+            let at = match (self.handle_uv(control), curve_at.or(on_axis)) {
+                (_, Some(u)) if on_axis.is_some() => u,
                 (Some((Some(u), _)), _) => u,
                 (_, Some(u)) => u,
                 _ => position,

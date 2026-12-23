@@ -23,7 +23,7 @@ use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 use super::{
-    Assign, BindingIssue, Catalog, Chord, Command, Condition, Control, ControlKind, CurveInput,
+    Assign, Axis, BindingIssue, Catalog, Chord, Command, Condition, Control, ControlKind, CurveInput,
     EntryId, ParamAddr, SlotRole, StreamKind,
 };
 
@@ -521,6 +521,38 @@ impl Control {
                     "draw `fade_ms` is {}; it is a time in ms",
                     d.fade_ms
                 ));
+            }
+        }
+        if let Some(w) = &self.window {
+            let axis = match &self.kind {
+                ControlKind::Canvas { x, .. }
+                | ControlKind::Curve { x, .. }
+                | ControlKind::Plot { x, .. } => Some(x),
+                ControlKind::Handle { x_map, .. } => Some(&x_map.axis),
+                _ => None,
+            };
+            let least = w.least.is_finite() && w.least > 0.0 && w.least <= 1.0;
+            match axis {
+                None => wrong("`window` is on a control without a horizontal axis".into()),
+                Some(Axis::Time { .. }) => wrong("a history has no `window`".into()),
+                Some(a) if a.from_unit(1.0) <= a.from_unit(0.0) => {
+                    wrong("`window` needs an axis that goes up from left to right".into());
+                }
+                Some(_) if w.low == w.high => {
+                    wrong(format!("`{}` is both ends of the window", w.low));
+                }
+                Some(_) if !least => wrong(format!(
+                    "window `least` is {}; it is a share of the axis, over 0 and up to 1",
+                    w.least
+                )),
+                Some(_) => {}
+            }
+            let hands = [&w.wheel, &w.pan, &w.drag].iter().any(|c| c.is_some());
+            if hands && !matches!(self.kind, ControlKind::Canvas { .. }) {
+                wrong("only a canvas takes a window's `wheel`, `pan` and `drag`".into());
+            }
+            if w.wheel.is_some() && w.wheel == w.pan {
+                wrong("the same wheel both zooms and moves the window".into());
             }
         }
         for l in self.interact.iter().flat_map(|i| &i.links) {
