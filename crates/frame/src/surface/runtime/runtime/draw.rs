@@ -3,11 +3,11 @@
 //! resolved, closed popovers and menus hidden, open ones lifted above
 //! everything at their placement, menu check marks.
 
-use crate::document::proto::{NodeId, NodeKind, Op, Prop, Scene, Transform};
+use crate::document::proto::{NodeId, NodeKind, Op, Prop, Transform};
 use crate::surface::proto::{Binding, Control, ControlKind, ParamKind, Source, substitute};
 
 use super::Runtime;
-use super::shown::put;
+use super::shown::Drawn;
 use crate::surface::runtime::visual::ControlState;
 use crate::surface::runtime::visual_ui::{Interaction, ramp};
 
@@ -124,7 +124,7 @@ impl Runtime {
     }
 
     /// The interaction layer's ops on the render copy.
-    pub(super) fn frame_ui(&self, scene: &mut Scene, up: Vec<NodeId>) {
+    pub(super) fn frame_ui(&self, scene: &mut Drawn, up: Vec<NodeId>) {
         let mut ops: Vec<Op> = Vec::new();
         // A handle dragged out of its area fades: let go and it's gone.
         if let Some(id) = self.ui.outside
@@ -171,7 +171,7 @@ impl Runtime {
                 }
             }
         }
-        put(scene, ops);
+        scene.put(ops);
         // Popovers that are up are lifted over everything.
         self.dim_drawing(scene);
         self.draw_transitions(scene);
@@ -191,14 +191,14 @@ impl Runtime {
                 && let Some(n) = scene.node(id)
             {
                 let faded = Prop::Opacity(n.opacity * opacity);
-                let _ = scene.transact([set(id, faded)]);
+                scene.transact([set(id, faded)]);
             }
         }
     }
 
     /// Place docked popover `id` in its anchor's area, under that area's
     /// handles: a band panel is drawn over the curves but never over a band.
-    fn dock(&self, scene: &mut Scene, id: NodeId) {
+    fn dock(&self, scene: &mut Drawn, id: NodeId) {
         let Some((x, y)) = self.floating_origin(id) else {
             return;
         };
@@ -230,7 +230,7 @@ impl Runtime {
         };
         if scene.node(container).is_none() {
             // Its area is out of sight, and it with it.
-            put(scene, vec![set(id, Prop::Visible(false))]);
+            scene.put(vec![set(id, Prop::Visible(false))]);
             return;
         }
         let children = scene
@@ -247,7 +247,7 @@ impl Runtime {
             ty: y - cbox.y,
             ..node.transform
         };
-        let _ = scene.transact([
+        scene.transact([
             Op::Move {
                 id,
                 parent: container,
@@ -259,7 +259,7 @@ impl Runtime {
     }
 
     /// Move floating node `id` to the top of its stage, at its placement.
-    fn lift(&self, scene: &mut Scene, id: NodeId) {
+    fn lift(&self, scene: &mut Drawn, id: NodeId) {
         let Some((x, y)) = self.floating_origin(id) else {
             return;
         };
@@ -287,7 +287,7 @@ impl Runtime {
             ty: y - stage_box.y,
             ..node.transform
         };
-        let _ = scene.transact([
+        scene.transact([
             Op::Move {
                 id,
                 parent: stage,

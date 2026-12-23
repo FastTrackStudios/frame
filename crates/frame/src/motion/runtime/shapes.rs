@@ -85,7 +85,7 @@ fn polylines(lines: &[Vec<(f64, f64)>]) -> String {
     let mut d = String::new();
     for line in lines {
         for (i, (x, y)) in line.iter().enumerate() {
-            let _ = write!(d, "{} {x:.3} {y:.3} ", if i == 0 { "M" } else { "L" });
+            super::digits::point(&mut d, if i == 0 { 'M' } else { 'L' }, (*x, *y), 3);
         }
     }
     d.truncate(d.trim_end().len());

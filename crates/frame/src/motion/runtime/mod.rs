@@ -31,6 +31,7 @@ use std::collections::{BTreeMap, HashMap};
 use crate::document::proto::{Node, NodeId, NodeKind, Paint, PaintKind, Scene, Transform};
 use crate::motion::proto::{Dynamics, Easing, Expr, Func, Motion, Num, Source, Target, Wave, expr};
 
+pub(crate) mod digits;
 mod morph;
 pub mod shapes;
 
@@ -720,6 +721,11 @@ impl Animator {
     /// Geometric targets compose onto the node's current transform (after
     /// controls), in motion order.
     pub fn apply(&mut self, scene: &mut Scene) {
+        self.apply_to(scene, &mut Vec::new());
+    }
+
+    /// [`Self::apply`], noting which nodes it wrote to.
+    pub(crate) fn apply_to(&mut self, scene: &mut Scene, touched: &mut Vec<NodeId>) {
         // Go through whichever is fewer: what is drawn, or what moves.
         let ids: Vec<NodeId> = if scene.nodes.len() < self.by_node.len() {
             scene.nodes.keys().copied().collect()
@@ -731,6 +737,7 @@ impl Animator {
             else {
                 continue;
             };
+            touched.push(id);
             for &i in progs {
                 let Some(v) = self.outputs[i] else { continue };
                 let p = &self.progs[i];

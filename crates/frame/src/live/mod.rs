@@ -940,7 +940,7 @@ impl LiveSurface {
             tx: physical.tx / scale,
             ty: physical.ty / scale,
         };
-        let doc = self.rt.frame_page(t, self.page, &[]);
+        let doc = self.rt.draw(t, self.page, &[]);
         let mut target = vectors::HostScene(scene);
         let bounds = kurbo::Rect::new(0.0, 0.0, f64::from(w), f64::from(h));
         crate::render::PaintTarget::fill(
@@ -964,6 +964,7 @@ impl LiveSurface {
             physical.affine(),
             Some(crate::render::FontBook::bundled()),
         );
+        self.rt.keep(doc);
         self.time_dependent = false;
         self.dirty = false;
         self.drew_transition = self.rt.transitioning();
@@ -993,7 +994,7 @@ impl LiveSurface {
         self.rt.set_clock(t / 1000.0);
         let view = View::fit(self.content, width.max(1.0), height.max(1.0));
         self.view = view;
-        let doc = self.rt.frame_page(t, self.page, &[]);
+        let doc = self.rt.draw(t, self.page, &[]);
         let mut target = vectors::HostScene(scene);
         let prims = crate::render::build_scene_primitives_with(
             &doc,
@@ -1008,6 +1009,7 @@ impl LiveSurface {
             kurbo::Affine::new(transform) * view.affine(),
             Some(crate::render::FontBook::bundled()),
         );
+        self.rt.keep(doc);
         self.time_dependent = false;
         self.dirty = false;
         self.drew_transition = self.rt.transitioning();
@@ -1051,7 +1053,7 @@ impl LiveSurface {
             tx: physical.tx / scale,
             ty: physical.ty / scale,
         };
-        let doc = self.rt.frame_page(t, self.page, &[]);
+        let doc = self.rt.draw(t, self.page, &[]);
         let values = self
             .rt
             .surface()
@@ -1088,6 +1090,7 @@ impl LiveSurface {
             &mut gpu.renderer.borrow_mut(),
             &frame,
         )?;
+        self.rt.keep(doc);
         gpu.check_next = false;
         self.time_dependent = gpu.stage.time_dependent();
         let fresh = !gpu.target.as_ref().is_some_and(|(_, size)| *size == (w, h));

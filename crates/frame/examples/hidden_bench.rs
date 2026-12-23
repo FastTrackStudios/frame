@@ -4,7 +4,7 @@
 //!
 //! ```sh
 //! cargo run --release -p frame --example hidden_bench
-//! cargo run --release -p frame --example hidden_bench -- face.frame face.catalog.json [feed] [open=1+more=1 …]
+//! cargo run --release -p frame --example hidden_bench -- face.frame face.catalog.json [feed|*] [open=1+more=1 …]
 //! ```
 //!
 //! It also prints a digest of the pixels in each state, to compare two
@@ -35,14 +35,19 @@ impl Bench {
     }
 
     fn feed(&mut self, i: u32) {
-        let values = (0..128)
-            .map(|k| -50.0 + f64::from((k * 7 + i * 3) % 29))
-            .collect();
-        let frame = StreamFrame {
-            id: EntryId::new(self.feed.as_str()),
-            values,
+        let all: Vec<EntryId> = match self.feed.as_str() {
+            "*" => {
+                let streams = &self.embed.catalog().streams;
+                streams.iter().map(|s| s.id.clone()).collect()
+            }
+            one => vec![EntryId::new(one)],
         };
-        self.embed.apply_frame(frame, self.t);
+        for id in all {
+            let values = (0..128)
+                .map(|k| -50.0 + f64::from((k * 7 + i * 3) % 29))
+                .collect();
+            self.embed.apply_frame(StreamFrame { id, values }, self.t);
+        }
     }
 
     fn set(&mut self, addr: &str, real: f64) {

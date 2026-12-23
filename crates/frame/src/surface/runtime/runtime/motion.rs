@@ -51,7 +51,7 @@ impl Runtime {
     }
 
     /// Advance the motions to `t` (ms) and write them into `scene`.
-    pub(super) fn animate(&self, scene: &mut crate::document::proto::Scene, t: f64) {
+    pub(super) fn animate(&self, scene: &mut super::shown::Drawn, t: f64) {
         let Ok(mut a) = self.motion.lock() else {
             return;
         };
@@ -67,7 +67,8 @@ impl Runtime {
             },
             &shown,
         );
-        a.apply(scene);
+        let (scene, touched) = scene.parts();
+        a.apply_to(scene, touched);
     }
 
     pub(super) fn motion_animating(&self) -> bool {

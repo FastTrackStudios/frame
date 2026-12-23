@@ -63,7 +63,7 @@ pub mod text;
 mod draw;
 mod fill;
 mod index;
-mod shown;
+pub mod shown;
 // Popovers over time: fades, delays, holding still while used.
 mod presence;
 // Freehand drawing on a canvas.
@@ -157,6 +157,8 @@ pub struct Runtime {
     /// What only changes with the tree.
     index: index::Index,
     tree_changes: u64,
+    /// The last frame, given back.
+    kept: Mutex<Option<shown::Drawn>>,
     /// Moves whenever a value may have.
     value_changes: u64,
     values: BTreeMap<ParamAddr, f64>,
@@ -251,6 +253,7 @@ impl Runtime {
             spans: HashMap::new(),
             index: index::Index::default(),
             tree_changes: 0,
+            kept: Mutex::new(None),
             catalog: index::Listed::new(catalog),
             value_changes: 0,
             surface,

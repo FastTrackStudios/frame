@@ -211,3 +211,40 @@ fn a_panel_slides_in_the_first_time_too() {
     let end = x(&face.frames(120));
     assert!((end - 200.0).abs() < 1.0, "it ends at {end}");
 }
+
+#[test]
+fn a_frame_taken_up_from_the_last_one_is_a_frame_made_anew() {
+    let mut face = Face::new(big_face::scene());
+    let page = face.rt.surface().scene.pages()[0];
+    let frames = |face: &mut Face, what: &str| {
+        for _ in 0..12 {
+            face.t += 16.0;
+            face.rt.set_clock(face.t / 1000.0);
+            face.rt.poll(face.t);
+            let drawn = face.rt.draw(face.t, page, &[]);
+            let anew = face.rt.frame(face.t);
+            assert!(*drawn == anew, "{what}: {} ms", face.t);
+            face.rt.keep(drawn);
+        }
+    };
+    frames(&mut face, "at rest");
+    for (i, (addr, v)) in [
+        ("big/b2_level", 0.9),
+        ("big/open_3", 1.0),
+        ("big/s3_k5", 0.8),
+        ("big/slots", 1.0),
+        ("big/pick_7", 1.0),
+        ("big/m7_to", 0.5),
+        ("big/open_3", 0.0),
+        ("big/pick_7", 0.0),
+        ("big/slots", 0.0),
+        ("big/b2_level", 0.2),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        face.set(addr, v);
+        face.feed(i as u32);
+        frames(&mut face, addr);
+    }
+}

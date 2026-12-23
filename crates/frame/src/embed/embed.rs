@@ -27,7 +27,7 @@ use crate::surface::proto::{
     Binding, Catalog, ControlKind, EntryId, ParamAddr, ParamValue, Source, StreamFrame,
 };
 use crate::surface::runtime::{
-    Bounds, CurveRegistry, EngineCall, FitRegistry, Input, Key, KeyCode, Modifiers, Runtime,
+    Bounds, CurveRegistry, Drawn, EngineCall, FitRegistry, Input, Key, KeyCode, Modifiers, Runtime,
     Surface, UiMark,
 };
 use kurbo::Affine;
@@ -562,8 +562,8 @@ impl Embed {
         !self.live.is_empty()
     }
 
-    fn frame(&self, t: f64) -> Scene {
-        let mut scene = self.runtime.frame_page(t, self.page, &self.derived_nodes);
+    fn frame(&self, t: f64) -> Drawn {
+        let mut scene = self.runtime.draw(t, self.page, &self.derived_nodes);
         if !self.derived.is_empty() {
             let values = self.values();
             for d in &self.derived {
@@ -590,6 +590,7 @@ impl Embed {
             &font,
             &|id| !live.contains(&id),
         );
+        self.runtime.keep(scene);
         self.dirty = false;
         self.transitioning = self.runtime.transitioning();
     }
@@ -618,6 +619,7 @@ impl Embed {
             &font,
             &|id| live.contains(&id),
         );
+        self.runtime.keep(scene);
     }
 
     /// Both passes in one walk, for hosts that repaint everything every
@@ -633,6 +635,7 @@ impl Embed {
             at * Affine::scale(self.scale),
             &font,
         );
+        self.runtime.keep(scene);
         self.dirty = false;
     }
 

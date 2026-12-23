@@ -4,7 +4,7 @@
 
 use std::collections::HashMap;
 
-use crate::document::proto::{NodeId, Prop, Scene};
+use crate::document::proto::{NodeId, Prop};
 use crate::surface::proto::{
     Assign, Axis, Binding, Control, ControlKind, DrawMode, DrawRule, EditPhase, FitRule,
     InputSource, ParamAddr, ParamKind, PathPoint, PlotStyle, substitute,
@@ -14,6 +14,7 @@ use crate::surface::runtime::gesture::{Input, Modifiers};
 use crate::surface::runtime::plot::Trace;
 
 use super::ramp::Ramp;
+use super::shown::Drawn;
 use super::ui::chord;
 use super::{EngineCall, Runtime};
 
@@ -371,7 +372,7 @@ impl Runtime {
     }
 
     /// Dim what the rules of canvases being drawn on name.
-    pub(super) fn dim_drawing(&self, scene: &mut Scene) {
+    pub(super) fn dim_drawing(&self, scene: &mut Drawn) {
         let now = self.now();
         for (id, r) in &self.ui.dims {
             let Some((_, rule)) = self.draw_rule(*id) else {
@@ -390,11 +391,11 @@ impl Runtime {
 }
 
 /// Take nodes `k` (0..1) of the way to a share of their opacity.
-pub(super) fn fade(scene: &mut Scene, nodes: impl Iterator<Item = (NodeId, f64)>, k: f64) {
+pub(super) fn fade(scene: &mut Drawn, nodes: impl Iterator<Item = (NodeId, f64)>, k: f64) {
     for (id, to) in nodes {
         if let Some(n) = scene.node(id) {
             let op = super::draw::set(id, Prop::Opacity(n.opacity * (1.0 + (to - 1.0) * k)));
-            let _ = scene.transact([op]);
+            scene.transact([op]);
         }
     }
 }

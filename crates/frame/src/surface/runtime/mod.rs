@@ -24,6 +24,7 @@ pub mod viz_curves;
 pub use curves::{CurveInputs, CurveRegistry, FeedValues, Series};
 pub use fit::{FitInputs, FitItem, FitRegistry};
 pub use gesture::{Bounds, Input, Key, Modifiers};
+pub use runtime::shown::Drawn;
 pub use runtime::text::{EditView, TextMeasure};
 pub use runtime::{EngineCall, KeyCode, Runtime, Surface, UiMark};
 pub use visual::ControlState;
