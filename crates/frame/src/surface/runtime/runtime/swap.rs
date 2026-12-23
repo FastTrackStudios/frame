@@ -20,6 +20,8 @@ impl Runtime {
     /// ([`Runtime::set_boxes`]).
     pub fn swap_surface(&mut self, surface: Surface) {
         let mut next = Runtime::new(surface, self.catalog.clone());
+        // A drag whose controls are not all still there ends.
+        self.settle_into(&mut next, true);
         let same =
             |id: &NodeId| match (self.surface.controls.get(id), next.surface.controls.get(id)) {
                 (Some(a), Some(b)) => a.kind == b.kind,
@@ -45,7 +47,9 @@ impl Runtime {
             .filter(|(id, _)| kept.contains(id))
             .collect();
         for (id, g) in take(&mut self.gestures) {
-            if kept.contains(&id) {
+            if let (true, Some(c)) = (kept.contains(&id), next.surface.controls.get(&id)) {
+                let mut g = g;
+                g.feel_as(c);
                 next.gestures.insert(id, g);
             }
         }
@@ -59,11 +63,20 @@ impl Runtime {
         }
         next.texts = take(&mut self.texts);
         next.text_measure = self.text_measure.take();
+        next.spans = take(&mut self.spans);
+        next.fits = self.fits.clone();
         next.curves = std::mem::take(&mut self.curves);
+        // Tails go on falling where the same curve is still drawn.
+        if self.tails.is_some() {
+            next.tails = self.tails.take();
+            next.find_tails();
+        }
         // Selection, focus, an edit in progress: kept for what's still there
         // (instances keep their ids across rebuilds).
         let mut ui = take(&mut self.ui);
         ui.retain(|id| kept.contains(id));
+        ui.held_keys = take(&mut next.ui.held_keys);
+        ui.loose_keys = take(&mut next.ui.loose_keys);
         next.ui = ui;
         *self = next;
     }

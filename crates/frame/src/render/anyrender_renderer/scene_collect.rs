@@ -394,6 +394,14 @@ fn is_translation(t: &doc::Transform) -> bool {
     (t.a - 1.0).abs() <= EPS && t.b.abs() <= EPS && t.c.abs() <= EPS && (t.d - 1.0).abs() <= EPS
 }
 
+/// Whether `t`'s linear part only turns: no scale, skew or flip.
+fn is_rotation(t: &doc::Transform) -> bool {
+    const EPS: f64 = 1e-6;
+    (t.a - t.d).abs() <= EPS
+        && (t.b + t.c).abs() <= EPS
+        && (t.a * t.d - t.b * t.c - 1.0).abs() <= EPS
+}
+
 /// Whether `node` is drawn as authored rather than as a Figma import (see
 /// `authored` on [`PaintPrimitive::Path`]).
 fn is_authored(node: &doc::Node) -> bool {
@@ -976,10 +984,16 @@ impl Cx<'_> {
 
         // A container with a non-translation transform paints itself and its
         // subtree inside a group carrying that transform, so children inherit
-        // it. Leaves keep their own `rotation` (no group, unchanged output).
+        // it. A leaf keeps its own `rotation` (no group), unless it is scaled
+        // or skewed too (a motion's stretch): a rotation can't say that. An
+        // import's leaves stay as its exporter draws them, but for a motion.
         let has_descendants = !node.children.is_empty()
             || matches!(instance_component, Some(Some(main)) if scene.node(main).is_some_and(|m| !m.children.is_empty()));
-        let group = (has_descendants && propagates_transform(node))
+        let shaped = !has_descendants
+            && (authored || !node.motion.is_empty())
+            && !is_rotation(&node.transform)
+            && propagates_transform(node);
+        let group = ((has_descendants && propagates_transform(node)) || shaped)
             .then(|| group_transform(&node.transform, x, y));
         let rotation = if group.is_some() {
             0.0

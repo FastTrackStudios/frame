@@ -1,0 +1,16 @@
+//! The interactions a plug-in face can ask for in its markup, driven as a
+//! person would: pointer, keys and time in, drawn frames and edits out.
+
+mod between;
+mod common;
+mod draw;
+mod ends;
+mod feeds;
+mod hands;
+mod peaks;
+mod places;
+mod popover;
+mod stretch;
+mod tails;
+mod transition;
+mod zoom;

@@ -10,6 +10,7 @@ use facet::Facet;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
+use crate::surface::proto::behavior::{CurveRef, DrawRule, PeakRule, Presence};
 use crate::surface::proto::curve::Curve;
 use crate::surface::proto::interact::{
     AddRule, ClickAction, Command, Condition, Interact, MenuItem, Placement, Show, Zoom,
@@ -183,6 +184,11 @@ pub enum ControlKind {
         click_to_edit: bool,
         max_len: u32,
     },
+    /// A part of the page that goes into another part's place while a
+    /// condition holds, others fading meanwhile (see
+    /// [`Transition`](crate::surface::proto::Transition)). It is only a wrapper: the controls inside it work
+    /// as they do anywhere.
+    Transition(crate::surface::proto::Transition),
 }
 
 /// How a plot or curve draws its points.
@@ -326,6 +332,16 @@ impl CurveInput {
     }
 
     #[must_use]
+    pub fn feed(name: impl Into<String>, id: impl Into<String>) -> Self {
+        Self {
+            name: name.into(),
+            source: InputSource::Feed {
+                id: EntryId::new(id),
+            },
+        }
+    }
+
+    #[must_use]
     pub fn constant(name: impl Into<String>, value: f64) -> Self {
         Self {
             name: name.into(),
@@ -335,14 +351,37 @@ impl CurveInput {
 }
 
 /// A curve argument's value: a param in engineering units (a choice
-/// param's option index, a toggle's 0/1), a stream's latest reading, or a
-/// constant.
+/// param's option index, a toggle's 0/1), a stream's latest reading, a
+/// constant, or all of a feed's latest frame.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Facet)]
 #[repr(u8)]
 pub enum InputSource {
-    Param { addr: ParamAddr },
-    Stream { id: EntryId, channel: Option<u8> },
-    Const { value: f64 },
+    Param {
+        addr: ParamAddr,
+    },
+    Stream {
+        id: EntryId,
+        channel: Option<u8>,
+    },
+    Const {
+        value: f64,
+    },
+    /// A feed's whole latest frame (a spectrum's bins), for a provider that
+    /// compares or reshapes one.
+    Feed {
+        id: EntryId,
+    },
+}
+
+impl InputSource {
+    /// The feed it reads, if it reads one.
+    #[must_use]
+    pub fn feed(&self) -> Option<&EntryId> {
+        match self {
+            Self::Stream { id, .. } | Self::Feed { id } => Some(id),
+            Self::Param { .. } | Self::Const { .. } => None,
+        }
+    }
 }
 
 /// How a handle's param lands on one axis of its parent area.
@@ -356,6 +395,22 @@ pub struct HandleAxis {
     /// the handle still follows them.
     pub after: Vec<ParamAddr>,
     pub shift: f64,
+    /// Where the handle stands for its value, as a share of it (the first
+    /// that holds; 1 when none does): an EQ shelf's dot at half its gain.
+    /// Dragging it, and adding an item where it was clicked, take the share
+    /// into account.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[facet(default)]
+    pub scale: Vec<Share>,
+}
+
+/// A share of a value, while a condition holds.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Facet)]
+pub struct Share {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[facet(default)]
+    pub when: Option<Condition>,
+    pub by: f64,
 }
 
 impl HandleAxis {
@@ -365,6 +420,7 @@ impl HandleAxis {
             axis,
             after: Vec::new(),
             shift: 0.0,
+            scale: Vec::new(),
         }
     }
 
@@ -390,6 +446,8 @@ pub const BUILTIN_CURVES: &[(&str, &[&str])] = &[
     ("comp.transfer", &["threshold", "ratio"]),
     ("adsr.envelope", &["attack", "decay", "sustain", "release"]),
     ("filter.response", &["freq"]),
+    ("spectrum.collision", &["a", "b"]),
+    ("spectrum.decay", &["spectrum"]),
 ];
 
 impl ControlKind {
@@ -433,6 +491,7 @@ impl ControlKind {
             Self::Popover { .. } => "popover",
             Self::Menu { .. } => "menu",
             Self::TextField { .. } => "text-field",
+            Self::Transition(_) => "transition",
         }
     }
 
@@ -447,6 +506,7 @@ impl ControlKind {
                 | Self::Plot { .. }
                 | Self::Curve { .. }
                 | Self::Repeat { .. }
+                | Self::Transition(_)
         )
     }
 
@@ -455,7 +515,11 @@ impl ControlKind {
     pub const fn is_container(&self) -> bool {
         matches!(
             self,
-            Self::Repeat { .. } | Self::Canvas { .. } | Self::Popover { .. } | Self::Menu { .. }
+            Self::Repeat { .. }
+                | Self::Canvas { .. }
+                | Self::Popover { .. }
+                | Self::Menu { .. }
+                | Self::Transition(_)
         )
     }
 }
@@ -616,6 +680,11 @@ pub enum SlotRole {
     On,
     /// Shown only while the control reads off.
     Off,
+    /// One of a canvas's spectrum peaks (see [`Control::peaks`]): moved onto
+    /// it, hidden while there is none.
+    PeakMarker,
+    /// The text saying where the `PeakMarker` of the same order is.
+    PeakLabel,
 }
 
 /// "Node `node` plays `role`." `node` is a design node id (uuid).
@@ -674,6 +743,38 @@ pub struct Control {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     #[facet(default)]
     pub tint: Vec<String>,
+    /// How a popover fades, waits, and holds still while it is used.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[facet(default)]
+    pub presence: Option<Presence>,
+    /// A curve's `Area` slots fill up to this other curve.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[facet(default)]
+    pub between: Option<CurveRef>,
+    /// Freehand drawing on a canvas.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[facet(default)]
+    pub draw: Option<DrawRule>,
+    /// A spectrum's peaks to grab, on a canvas.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[facet(default)]
+    pub peaks: Option<PeakRule>,
+    /// How many points a `Curve` is drawn with (256 without). With it, the
+    /// exact place of every input called `…freq` is one of them, so a narrow
+    /// band is drawn to its tip.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[facet(default)]
+    pub samples: Option<u32>,
+    /// A `Plot` of a spectrum goes on at its first and last level to the
+    /// edges of a wider axis.
+    #[serde(default)]
+    #[facet(default)]
+    pub to_edges: bool,
+    /// Where a `ValueArc` starts, in the param's own units (without it: the
+    /// low end, or the middle of a bipolar param).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[facet(default)]
+    pub arc_from: Option<f64>,
 }
 
 /// 0 VU = −18 dBFS: the digital operating level every VU meter is
@@ -755,12 +856,25 @@ impl Control {
             show_if: None,
             zoom: None,
             tint: Vec::new(),
+            presence: None,
+            between: None,
+            draw: None,
+            peaks: None,
+            samples: None,
+            to_edges: false,
+            arc_from: None,
         }
     }
 
     #[must_use]
     pub fn interacting(mut self, interact: Interact) -> Self {
         self.interact = Some(interact);
+        self
+    }
+
+    #[must_use]
+    pub fn present(mut self, presence: Presence) -> Self {
+        self.presence = Some(presence);
         self
     }
 
@@ -797,6 +911,7 @@ impl Control {
             if let Command::Set { addr, .. }
             | Command::Toggle { addr }
             | Command::Cycle { addr }
+            | Command::CycleBack { addr }
             | Command::Invert { addr }
             | Command::Reset { addr } = c
             {
@@ -805,17 +920,20 @@ impl Control {
         }
         let mut out: Vec<&ParamAddr> = Vec::new();
         match &self.kind {
-            ControlKind::Curve { inputs, .. } => {
-                for i in inputs {
+            ControlKind::Curve { .. } => {
+                for i in self.curve_inputs() {
                     if let InputSource::Param { addr } = &i.source {
                         out.push(addr);
                     }
                 }
             }
             ControlKind::Handle { x_map, y_map, .. } => {
-                out.extend(x_map.after.iter().chain(&y_map.after))
+                out.extend(x_map.after.iter().chain(&y_map.after));
+                let shares = x_map.scale.iter().chain(&y_map.scale);
+                out.extend(shares.filter_map(|s| s.when.as_ref()).map(|c| &c.addr));
             }
             ControlKind::Repeat { used: Some(u), .. } => out.push(u),
+            ControlKind::Transition(t) => out.push(&t.when.addr),
             ControlKind::Canvas {
                 add: Some(rule), ..
             } => {
@@ -830,9 +948,7 @@ impl Control {
                     for c in &item.commands {
                         cmd(c, &mut out);
                     }
-                    if let Some(c) = &item.checked {
-                        out.push(&c.addr);
-                    }
+                    out.extend(item.checked.iter().chain(&item.enabled).map(|c| &c.addr));
                 }
             }
             _ => {}
@@ -851,17 +967,42 @@ impl Control {
                     }
                 }
             }
-            for c in i
-                .double_click
-                .iter()
-                .chain(&i.press)
-                .chain(i.keys.iter().flat_map(|k| &k.commands))
-            {
+            for c in i.double_click.iter().chain(&i.press).chain(
+                i.keys
+                    .iter()
+                    .flat_map(|k| k.commands.iter().chain(&k.release)),
+            ) {
                 cmd(c, &mut out);
             }
+            out.extend(
+                i.drag
+                    .iter()
+                    .filter_map(|r| r.when.as_ref())
+                    .map(|c| &c.addr),
+            );
+            out.extend(i.add.iter().flat_map(|a| &a.set).map(|a| &a.addr));
         }
         if let Some(c) = &self.show_if {
             out.push(&c.addr);
+        }
+        if let Some(p) = &self.peaks {
+            out.extend(p.when.iter().map(|c| &c.addr));
+            out.extend(p.set.iter().map(|a| &a.addr));
+            out.extend(p.range.iter().map(|r| &r.param));
+        }
+        if let Some(d) = &self.draw {
+            out.extend(d.when.iter().map(|c| &c.addr));
+            for c in &d.then {
+                cmd(c, &mut out);
+            }
+            if let Some(f) = &d.fit {
+                out.extend(f.fields.iter().map(|x| &x.addr));
+                out.extend(f.set.iter().map(|x| &x.addr));
+                out.extend(f.inputs.iter().filter_map(|i| match &i.source {
+                    InputSource::Param { addr } => Some(addr),
+                    _ => None,
+                }));
+            }
         }
         if let Some(z) = &self.zoom {
             out.push(&z.param);
@@ -963,12 +1104,14 @@ impl Control {
                 detail: format!("zoom follows `{}`, which is not a choice", z.param),
             });
         }
+        self.check_behaviors(catalog, &mut issues);
         let has_commands = self.interact.as_ref().is_some_and(|i| !i.press.is_empty());
         match &self.kind {
             ControlKind::Repeat { .. }
             | ControlKind::Canvas { .. }
             | ControlKind::Popover { .. }
-            | ControlKind::Menu { .. } => return issues,
+            | ControlKind::Menu { .. }
+            | ControlKind::Transition(_) => return issues,
             ControlKind::TextField { .. } => {
                 match self.binding.as_ref().map(|b| &b.source) {
                     Some(Source::Param { addr }) => match catalog.param(addr) {
@@ -994,14 +1137,35 @@ impl Control {
         }
         // Curves and handles carry their own bindings.
         match &self.kind {
-            ControlKind::Curve { inputs, .. } => {
-                for input in inputs {
+            ControlKind::Curve { .. } => {
+                for input in self.curve_inputs() {
                     match &input.source {
                         InputSource::Param { addr } if catalog.param(addr).is_none() => {
                             issues.push(BindingIssue::UnknownParam { addr: addr.clone() });
                         }
-                        InputSource::Stream { id, .. } if catalog.stream(id).is_none() => {
-                            issues.push(BindingIssue::UnknownStream { id: id.clone() });
+                        InputSource::Stream { id, .. } | InputSource::Feed { id } => {
+                            match catalog.stream(id).map(|s| &s.kind) {
+                                None => issues.push(BindingIssue::UnknownStream { id: id.clone() }),
+                                Some(kind)
+                                    if matches!(input.source, InputSource::Feed { .. })
+                                        && !matches!(
+                                            kind,
+                                            StreamKind::Spectrum { .. }
+                                                | StreamKind::History { .. }
+                                                | StreamKind::Waveform { .. }
+                                                | StreamKind::Envelope { .. }
+                                                | StreamKind::Level { .. }
+                                        ) =>
+                                {
+                                    issues.push(BindingIssue::Mismatch {
+                                        detail: format!(
+                                            "`{}` reads all of feed `{}`, which is one value: use a `Stream`",
+                                            input.name, id.0
+                                        ),
+                                    });
+                                }
+                                Some(_) => {}
+                            }
                         }
                         _ => {}
                     }

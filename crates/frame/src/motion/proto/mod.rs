@@ -531,6 +531,34 @@ pub enum Easing {
     EaseInOut,
     /// Hold each value until the next key.
     Step,
+    /// Half a cosine wave: slow at both ends, softer than `ease_in_out`.
+    Cosine,
+}
+
+impl Easing {
+    /// How far along (0..1) a move is at `t` (0..1) of its time. At the end
+    /// every easing is there.
+    #[must_use]
+    pub fn at(self, t: f64) -> f64 {
+        if t >= 1.0 {
+            return 1.0;
+        }
+        let t = t.max(0.0);
+        match self {
+            Self::Linear => t,
+            Self::EaseIn => t * t * t,
+            Self::EaseOut => 1.0 - (1.0 - t).powi(3),
+            Self::EaseInOut => {
+                if t < 0.5 {
+                    4.0 * t * t * t
+                } else {
+                    1.0 - (-2.0 * t + 2.0).powi(3) / 2.0
+                }
+            }
+            Self::Step => 0.0,
+            Self::Cosine => 0.5 - 0.5 * (std::f64::consts::PI * t).cos(),
+        }
+    }
 }
 
 /// `#rgb`, `#rrggbb` or `#rrggbbaa` → straight RGBA 0..1.

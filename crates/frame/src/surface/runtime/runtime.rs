@@ -18,7 +18,7 @@ use crate::surface::proto::{
 };
 
 use crate::surface::runtime::coalesce::Coalescer;
-use crate::surface::runtime::curves::{CurveInputs, CurveRegistry, Series};
+use crate::surface::runtime::curves::{CurveInputs, CurveRegistry, FeedValues, Series};
 use crate::surface::runtime::gesture::{Bounds, Gesture, Input, Key, Output};
 use crate::surface::runtime::meter::{Ballistics, MeterScale, Sense};
 use crate::surface::runtime::plot::{self, Trace};
@@ -29,7 +29,18 @@ use crate::surface::runtime::visual::{ControlState, control_ops, handle_offset};
 #[derive(Debug, Default)]
 struct CurveCache {
     results: HashMap<u64, Arc<Vec<Series>>>,
+    /// Curves reading a stream or the clock: each only its latest, with the
+    /// key it was made for (their inputs hardly ever come back).
+    live: HashMap<u64, (u64, Arc<Vec<Series>>)>,
     evaluations: u64,
+}
+
+impl CurveCache {
+    /// The providers changed: nothing kept is theirs.
+    fn forget(&mut self) {
+        self.results.clear();
+        self.live.clear();
+    }
 }
 
 /// Cache entries kept before the cache starts over (a drag produces one
@@ -39,6 +50,8 @@ const CURVE_CACHE_MAX: usize = 512;
 // Live reload: swap the design, keep the running state.
 mod swap;
 // Motion: `Node::motion` animations, run on the render copy.
+mod keys;
+pub use keys::KeyCode;
 mod motion;
 // Dynamic collections: repeat templates and context subtrees.
 pub mod repeat;
@@ -48,8 +61,20 @@ pub mod ui;
 pub mod text;
 // Drawing the interaction layer: visibility, floating panels, menus.
 mod draw;
+// Popovers over time: fades, delays, holding still while used.
+mod presence;
+// Freehand drawing on a canvas.
+mod drawing;
+// Spectrum peaks to grab.
+mod peaks;
+mod ramp;
+// Vertical ranges over time, and grown by a drag.
+mod transition;
+mod zoom;
 // Shader nodes' live inputs.
+mod hand_over;
 mod shader_inputs;
+mod tails;
 
 /// A design plus the controls attached to its nodes.
 #[derive(Debug, Clone, PartialEq)]
@@ -102,13 +127,32 @@ pub enum EngineCall {
         addr: ParamAddr,
         text: String,
     },
+    /// A path drawn on a canvas, in its axis units.
+    Draw {
+        action: EntryId,
+        path: Vec<crate::surface::proto::PathPoint>,
+    },
+}
+
+/// A stream's latest frame, and which one of all it was.
+#[derive(Debug, Clone)]
+struct Fed {
+    values: Arc<Vec<f64>>,
+    frame: u64,
+}
+
+impl std::ops::Deref for Fed {
+    type Target = [f64];
+    fn deref(&self) -> &[f64] {
+        &self.values
+    }
 }
 
 pub struct Runtime {
     surface: Surface,
     catalog: Catalog,
     values: BTreeMap<ParamAddr, f64>,
-    streams: HashMap<EntryId, Vec<f64>>,
+    streams: HashMap<EntryId, Fed>,
     /// Ballistics per (control, stream, channel): a switched meter keeps
     /// every tap moving, so switching shows a settled reading.
     meters: HashMap<(NodeId, EntryId, u8), Ballistics>,
@@ -125,6 +169,7 @@ pub struct Runtime {
     /// Time plots' rings (x = `Axis::Time`), newest last.
     histories: HashMap<NodeId, VecDeque<f64>>,
     curves: CurveRegistry,
+    fits: crate::surface::runtime::fit::FitRegistry,
     curve_cache: Mutex<CurveCache>,
     /// The surface's motions (stateful; stepped by `frame`).
     motion: std::sync::Mutex<crate::motion::runtime::Animator>,
@@ -141,6 +186,41 @@ pub struct Runtime {
     /// The host's clock, seconds ([`Self::set_clock`]): animated curves and
     /// shader inputs read it.
     clock_s: f64,
+    /// The latest time told (ms, as bits): what queries between frames
+    /// (hits, placements) are answered for.
+    now: std::sync::atomic::AtomicU64,
+    /// Ranges that ease ([`crate::surface::proto::Zoom::ease_ms`]), and where each is.
+    eased: Vec<crate::surface::proto::Zoom>,
+    spans: HashMap<ParamAddr, zoom::Span>,
+    /// Canvases whose spectrum's peaks can be grabbed.
+    peakers: Vec<NodeId>,
+    peak_scratch: (Vec<(f64, f64)>, Vec<(f64, f64)>),
+    /// Counts the frames fed.
+    stream_frames: u64,
+    /// Canvases that are drawn on.
+    drawers: Vec<NodeId>,
+    /// Popovers with a presence.
+    presences: Vec<NodeId>,
+    transitions: Vec<NodeId>,
+    /// What spectra have left behind, for the curves that show it.
+    /// Found when the first frame comes.
+    tails: Option<Vec<tails::Tail>>,
+    /// The host says when keys come up.
+    key_ups: bool,
+    /// Calls from when no one could be told ([`Self::hand_over`]).
+    owed: Vec<EngineCall>,
+}
+
+/// See [`Runtime::ui_mark`].
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct UiMark {
+    hover: Option<NodeId>,
+    active: Option<(NodeId, u32)>,
+    selected: Option<NodeId>,
+    /// Which menus are open and which rows are lit, the marked peak, the
+    /// rubber band, the caret.
+    detail: u64,
+    transitioning: bool,
 }
 
 impl Runtime {
@@ -155,10 +235,32 @@ impl Runtime {
         let gestures = surface
             .controls
             .iter()
-            .map(|(id, c)| (*id, Gesture::new(c.kind.clone())))
+            .map(|(id, c)| (*id, Gesture::of(c)))
             .collect();
         let motion = motion::animator(&surface.scene);
+        let presences = surface
+            .controls
+            .iter()
+            .filter(|(_, c)| c.presence.is_some())
+            .map(|(id, _)| *id)
+            .collect();
+        let peakers = surface
+            .controls
+            .iter()
+            .filter(|(_, c)| c.peaks.is_some())
+            .map(|(id, _)| *id)
+            .collect();
+        let drawers = surface
+            .controls
+            .iter()
+            .filter(|(_, c)| c.draw.is_some())
+            .map(|(id, _)| *id)
+            .collect();
+        let transitions = Self::transitions_of(surface.controls.iter());
+        let eased = Self::eased_zooms(surface.controls.iter());
         Self {
+            eased,
+            spans: HashMap::new(),
             surface,
             catalog,
             values,
@@ -173,6 +275,11 @@ impl Runtime {
             meter_scale: MeterScale::default(),
             histories: HashMap::new(),
             curves: CurveRegistry::builtin(),
+            fits: crate::surface::runtime::fit::FitRegistry::builtin(),
+            drawers,
+            peakers,
+            peak_scratch: Default::default(),
+            stream_frames: 0,
             curve_cache: Mutex::new(CurveCache::default()),
             motion,
             hovered: None,
@@ -182,22 +289,86 @@ impl Runtime {
             ui: ui::Ui::default(),
             text_measure: None,
             clock_s: 0.0,
+            now: std::sync::atomic::AtomicU64::new(0.0f64.to_bits()),
+            presences,
+            transitions,
+            tails: None,
+            key_ups: false,
+            owed: Vec::new(),
         }
+    }
+
+    /// Note the time and what the interface does at it: call before and
+    /// after anything that may change it.
+    fn advance_ui(&mut self, t: f64) {
+        self.set_now(t);
+        self.step_zooms();
+        self.step_transitions();
+        self.step_presence();
+        self.step_drawing();
+        self.step_peaks();
+    }
+
+    /// Whether the interface itself is moving (a popover fading, a range easing),
+    /// apart from anything the sound drives: a host that holds its motion
+    /// still while nothing plays draws these all the same.
+    #[must_use]
+    pub fn transitioning(&self) -> bool {
+        self.presence_moving()
+            || self.zooms_moving()
+            || self.transitions_moving()
+            || self.drawing_moves()
+            || self.peaks_moving()
+            || self.tails_falling()
+    }
+
+    /// What the interface shows beyond its values: a host that draws only on
+    /// a change compares two of these.
+    #[must_use]
+    pub fn ui_mark(&self) -> UiMark {
+        UiMark {
+            hover: self.ui.hover,
+            active: self.ui.active,
+            selected: self.ui.selected.last().copied(),
+            detail: self.ui.detail(),
+            transitioning: self.transitioning(),
+        }
+    }
+
+    /// The pointer left the surface: nothing is hovered any more. (A drag
+    /// goes on: end it with `Up` or `Cancel`.)
+    pub fn pointer_left(&mut self, t: f64) {
+        self.advance_ui(t);
+        if self.captured.is_none() {
+            self.hovered = None;
+            self.ui.hover = None;
+            self.ui.pointer = None;
+            self.ui.pointer_in_popover = None;
+            self.update_active();
+        }
+        self.advance_ui(t);
     }
 
     /// Use `curves` for `Curve` controls (the builtins plus an engine's own).
     #[must_use]
     pub fn with_curves(mut self, curves: CurveRegistry) -> Self {
         self.curves = curves;
-        self.cache().results.clear();
+        self.tails = None;
+        self.cache().forget();
         self
     }
 
     /// The curve providers, to register an engine's own (overriding a
     /// builtin of the same name).
     pub fn curves_mut(&mut self) -> &mut CurveRegistry {
-        self.cache().results.clear();
+        self.cache().forget();
+        self.tails = None;
         &mut self.curves
+    }
+
+    /// The fitters a drawn path may go through (an engine's own go here).
+    pub fn fits_mut(&mut self) -> &mut crate::surface::runtime::fit::FitRegistry {
+        &mut self.fits
     }
 
     /// How many times a curve provider has run (memoised curves only run
@@ -290,6 +461,7 @@ impl Runtime {
         for v in values {
             self.values.insert(v.addr, v.value);
         }
+        self.advance_ui(self.now());
     }
 
     pub fn apply_frame(&mut self, frame: StreamFrame, t: f64) {
@@ -373,7 +545,13 @@ impl Runtime {
                 ring.pop_front();
             }
         }
-        self.streams.insert(frame.id.clone(), frame.values);
+        self.stream_frames += 1;
+        let fed = Fed {
+            values: Arc::new(frame.values),
+            frame: self.stream_frames,
+        };
+        self.streams.insert(frame.id.clone(), fed);
+        self.feed_tails(&frame.id, t);
     }
 
     // ── plots, curves, handles ────────────────────────────────────────────
@@ -386,44 +564,56 @@ impl Runtime {
     pub fn feed_requests(&self) -> Vec<FeedRequest> {
         let mut out: Vec<FeedRequest> = Vec::new();
         for (id, control) in &self.surface.controls {
-            let ControlKind::Plot { x, .. } = &control.kind else {
-                continue;
+            let bound = match (&control.kind, &control.binding) {
+                (
+                    ControlKind::Plot { x, .. },
+                    Some(Binding {
+                        source: Source::Stream { id: sid, .. },
+                        ..
+                    }),
+                ) => Some((sid, Some(x))),
+                _ => None,
             };
-            let Some(Binding {
-                source: Source::Stream { id: sid, .. },
-                ..
-            }) = &control.binding
-            else {
-                continue;
-            };
-            let Some(info) = self.catalog.stream(sid) else {
-                continue;
-            };
-            let width = self
-                .surface
-                .scene
-                .node(*id)
-                .map_or(0.0, |n| n.size.width)
-                .max(1.0);
-            let r = FeedRequest::new(sid.0.clone());
-            let r = match (&info.kind, x) {
-                (StreamKind::Spectrum { .. }, _) => {
-                    r.bins((width / 2.0).round().clamp(16.0, 4096.0) as u16)
-                }
-                (StreamKind::History { .. }, Axis::Time { len }) => r.len(*len),
-                (StreamKind::Waveform { .. }, _) => r.len(width.round() as u32),
-                _ => continue,
-            };
-            // Two plots of one feed: the larger ask wins.
-            match out.iter_mut().find(|o| o.id == r.id) {
-                Some(o) => {
-                    o.options.bins = o.options.bins.max(r.options.bins);
-                    o.options.len = o.options.len.max(r.options.len);
-                }
-                None => out.push(r),
+            let peaks = control.peaks.iter().map(|p| (&p.feed, None));
+            let whole = control.curve_inputs().filter_map(|i| match &i.source {
+                InputSource::Feed { id } => Some((id, None)),
+                _ => None,
+            });
+            for (sid, x) in bound.into_iter().chain(peaks).chain(whole) {
+                self.ask(*id, sid, x, &mut out);
             }
         }
         out
+    }
+
+    /// Ask for feed `sid` as wide as node `id` draws it.
+    fn ask(&self, id: NodeId, sid: &EntryId, x: Option<&Axis>, out: &mut Vec<FeedRequest>) {
+        let Some(info) = self.catalog.stream(sid) else {
+            return;
+        };
+        let width = self
+            .surface
+            .scene
+            .node(id)
+            .map_or(0.0, |n| n.size.width)
+            .max(1.0);
+        let r = FeedRequest::new(sid.0.clone());
+        let r = match (&info.kind, x) {
+            (StreamKind::Spectrum { .. }, _) => {
+                r.bins((width / 2.0).round().clamp(16.0, 4096.0) as u16)
+            }
+            (StreamKind::History { .. }, Some(Axis::Time { len })) => r.len(*len),
+            (StreamKind::Waveform { .. }, _) => r.len(width.round() as u32),
+            _ => return,
+        };
+        // Two plots of one feed: the larger ask wins.
+        match out.iter_mut().find(|o| o.id == r.id) {
+            Some(o) => {
+                o.options.bins = o.options.bins.max(r.options.bins);
+                o.options.len = o.options.len.max(r.options.len);
+            }
+            None => out.push(r),
+        }
     }
 
     /// A param's value in engineering units: a choice's option index, a
@@ -506,7 +696,7 @@ impl Runtime {
                 };
                 let n = values.len();
                 let last = (n.max(2) - 1) as f64;
-                values
+                let mut points: Vec<(f64, f64)> = values
                     .iter()
                     .enumerate()
                     .map(|(i, v)| {
@@ -520,14 +710,62 @@ impl Runtime {
                         };
                         (u, y.to_unit(*v))
                     })
-                    .collect()
+                    .collect();
+                if control.to_edges && spectrum {
+                    if let Some(first) = points.first().copied().filter(|p| p.0 > 0.0) {
+                        points.insert(0, (0.0, first.1));
+                    }
+                    if let Some(last) = points.last().copied().filter(|p| p.0 < 1.0) {
+                        points.push((1.0, last.1));
+                    }
+                }
+                points
             }
         };
         Some(Trace {
             points: Arc::new(points),
             style,
+            other: None,
             baseline: baseline(style, y),
             marker: None,
+        })
+    }
+
+    /// An input's one reading (a whole feed has none).
+    fn reading(&self, source: &InputSource) -> Option<f64> {
+        match source {
+            InputSource::Param { addr } => self.real(addr),
+            InputSource::Stream { id, channel } => self.stream_value(id, *channel),
+            InputSource::Const { value } => Some(*value),
+            InputSource::Feed { .. } => None,
+        }
+    }
+
+    /// `inputs` as a provider reads them now.
+    fn curve_args(&self, inputs: &[crate::surface::proto::CurveInput], x: &Axis) -> CurveInputs {
+        let mut args = CurveInputs::new(x.clone());
+        for input in inputs.iter().filter(|i| i.name != "marker") {
+            if let Some(v) = self.reading(&input.source) {
+                args.values.insert(input.name.clone(), v);
+            } else if let InputSource::Feed { id } = &input.source
+                && let Some(values) = self.feed_values(id)
+            {
+                args.feeds.insert(input.name.clone(), values);
+            }
+        }
+        args
+    }
+
+    /// Feed `id`'s latest frame and the band it covers.
+    fn feed_values(&self, id: &EntryId) -> Option<FeedValues> {
+        let fed = self.streams.get(id)?;
+        let band = match self.catalog.stream(id).map(|s| &s.kind) {
+            Some(StreamKind::Spectrum { f_min, f_max, .. }) => Some((*f_min, *f_max)),
+            _ => None,
+        };
+        Some(FeedValues {
+            values: fed.values.clone(),
+            band,
         })
     }
 
@@ -537,40 +775,72 @@ impl Runtime {
         provider: &str,
         inputs: &[crate::surface::proto::CurveInput],
         x: &Axis,
+        samples: Option<u32>,
     ) -> Option<Arc<Vec<Series>>> {
-        let mut args = CurveInputs::new(x.clone());
-        for input in inputs.iter().filter(|i| i.name != "marker") {
-            let v = match &input.source {
-                InputSource::Param { addr } => self.real(addr),
-                InputSource::Stream { id, channel } => self.stream_value(id, *channel),
-                InputSource::Const { value } => Some(*value),
+        let own = || inputs.iter().filter(|i| i.name != "marker");
+        let animated = self.curves.is_animated(provider);
+        let ringing = self.curves.is_ringing(provider);
+        // `which`: this curve, whatever its values; `key`: with them.
+        let mut which = std::collections::hash_map::DefaultHasher::new();
+        provider.hash(&mut which);
+        hash_axis(x, &mut which);
+        samples.hash(&mut which);
+        let mut key = which.clone();
+        let mut live = animated;
+        for input in own() {
+            input.name.hash(&mut key);
+            self.reading(&input.source).map(f64::to_bits).hash(&mut key);
+            if let InputSource::Feed { id } = &input.source {
+                self.streams.get(id).map(|f| f.frame).hash(&mut key);
+            }
+            live |= input.source.feed().is_some();
+        }
+        if animated {
+            self.clock_s.to_bits().hash(&mut key);
+        }
+        if ringing {
+            self.ringing_until_rest(inputs).to_bits().hash(&mut key);
+        }
+        let key = key.finish();
+        let which = live.then(|| {
+            hash_sources(inputs, &mut which);
+            which.finish()
+        });
+        {
+            let cache = self.cache();
+            let hit = match which {
+                Some(w) => cache.live.get(&w).filter(|l| l.0 == key).map(|l| &l.1),
+                None => cache.results.get(&key),
             };
-            if let Some(v) = v {
-                args.values.insert(input.name.clone(), v);
+            if let Some(hit) = hit {
+                return Some(hit.clone());
             }
         }
-        if self.curves.is_animated(provider) {
+        let mut args = self.curve_args(inputs, x);
+        if let Some(n) = samples {
+            args.samples = n.clamp(2, 8192) as usize;
+            args.exact = true;
+        }
+        if ringing {
+            args.ringing = self.ringing(inputs);
+        }
+        if animated {
             args.values.insert("time".into(), self.clock_s);
-        }
-        let mut h = std::collections::hash_map::DefaultHasher::new();
-        provider.hash(&mut h);
-        for (k, v) in &args.values {
-            k.hash(&mut h);
-            v.to_bits().hash(&mut h);
-        }
-        format!("{x:?}").hash(&mut h);
-        args.samples.hash(&mut h);
-        let key = h.finish();
-        if let Some(hit) = self.cache().results.get(&key) {
-            return Some(hit.clone());
         }
         let series = Arc::new(self.curves.eval(provider, &args)?);
         let mut cache = self.cache();
         cache.evaluations += 1;
-        if cache.results.len() >= CURVE_CACHE_MAX {
-            cache.results.clear();
+        if let Some(w) = which {
+            if cache.live.len() >= CURVE_CACHE_MAX {
+                cache.live.clear();
+            }
+            cache.live.insert(w, (key, series.clone()));
+        } else {
+            if cache.results.len() >= CURVE_CACHE_MAX {
+                cache.results.clear();
+            }
+            cache.results.insert(key, series.clone());
         }
-        cache.results.insert(key, series.clone());
         Some(series)
     }
 
@@ -578,17 +848,18 @@ impl Runtime {
     /// for other controls or an unknown provider).
     #[must_use]
     pub fn curve(&self, id: NodeId) -> Option<Series> {
+        let control = self.surface.controls.get(&id)?;
         let ControlKind::Curve {
             provider,
             inputs,
             series,
             x,
             ..
-        } = &self.surface.controls.get(&id)?.kind
+        } = &control.kind
         else {
             return None;
         };
-        let all = self.curve_series(provider, inputs, x)?;
+        let all = self.curve_series(provider, inputs, x, control.samples)?;
         pick(&all, series.as_deref()).cloned()
     }
 
@@ -604,7 +875,7 @@ impl Runtime {
         else {
             return None;
         };
-        let all = self.curve_series(provider, inputs, x)?;
+        let all = self.curve_series(provider, inputs, x, control.samples)?;
         let s = pick(&all, series.as_deref())?;
         let y = &self.zoomed_range(control, y);
         let points: Vec<(f64, f64)> = s
@@ -612,11 +883,28 @@ impl Runtime {
             .iter()
             .map(|(px, py)| (x.to_unit(*px), y.to_unit(*py)))
             .collect();
+        let other = control.between.as_ref().map(|b| {
+            let name = b.provider.as_deref().unwrap_or(provider);
+            let args = if b.inputs.is_empty() {
+                inputs
+            } else {
+                &b.inputs
+            };
+            let all = self.curve_series(name, args, x, control.samples);
+            let s = all.as_ref().and_then(|a| pick(a, b.series.as_deref()));
+            Arc::new(s.map_or_else(Vec::new, |s| {
+                s.points
+                    .iter()
+                    .map(|(px, py)| (x.to_unit(*px), y.to_unit(*py)))
+                    .collect()
+            }))
+        });
         let marker = inputs.iter().find(|i| i.name == "marker").and_then(|m| {
             let at = match &m.source {
                 InputSource::Param { addr } => self.real(addr),
                 InputSource::Stream { id, channel } => self.stream_value(id, *channel),
                 InputSource::Const { value } => Some(*value),
+                InputSource::Feed { .. } => None,
             }?;
             let u = x.to_unit(at).clamp(0.0, 1.0);
             let v = plot::sample(&points, u)?;
@@ -625,9 +913,29 @@ impl Runtime {
         Some(Trace {
             points: Arc::new(points),
             style: *style,
+            other,
             baseline: baseline(*style, y),
             marker,
         })
+    }
+
+    /// Where a handle stands for its value now, as a share of it.
+    pub(super) fn share(&self, map: &HandleAxis) -> f64 {
+        map.scale
+            .iter()
+            .find(|s| s.when.as_ref().is_none_or(|w| self.holds(w)))
+            .map(|s| s.by)
+            .filter(|by| *by != 0.0)
+            .unwrap_or(1.0)
+    }
+
+    fn arc_from(&self, control: &Control) -> Option<f64> {
+        let b = control.binding.as_ref()?;
+        let Source::Param { addr } = &b.source else {
+            return None;
+        };
+        let n = self.normalized(addr, control.arc_from?)?;
+        Some(b.to_position(n).clamp(0.0, 1.0))
     }
 
     /// One handle axis's place (unit), or `None` when it doesn't move.
@@ -640,6 +948,7 @@ impl Runtime {
             _ => 0.0,
         };
         let after: f64 = map.after.iter().filter_map(|a| self.real(a)).sum();
+        let bound = bound * self.share(map);
         Some(map.axis.to_unit(bound + after + map.shift).clamp(0.0, 1.0))
     }
 
@@ -659,12 +968,6 @@ impl Runtime {
             self.handle_axis(x.as_ref(), x_map),
             self.handle_axis(y.as_ref(), y_map),
         ))
-    }
-
-    /// The span a control's zoom picks now.
-    fn zoom_span(&self, control: &Control) -> Option<f64> {
-        let z = control.zoom.as_ref()?;
-        z.span(self.real(&z.param)?)
     }
 
     /// A vertical axis under the control's zoom (a linear axis spans
@@ -763,7 +1066,7 @@ impl Runtime {
                         continue;
                     };
                     let after: f64 = map.after.iter().filter_map(|a| self.real(a)).sum();
-                    let real = map.axis.from_unit(unit) - after - map.shift;
+                    let real = (map.axis.from_unit(unit) - after - map.shift) / self.share(map);
                     if let Some(n) = self.normalized(addr, real) {
                         let position = b.to_position(n);
                         self.send(b, position, phase, t, calls);
@@ -924,6 +1227,13 @@ impl Runtime {
     /// Feed pointer input at time `t` (ms). A control captures the pointer
     /// from `Down` until `Up`/`Cancel`.
     pub fn pointer(&mut self, input: Input, t: f64) -> Vec<EngineCall> {
+        self.advance_ui(t);
+        let calls = self.route_pointer(input, t);
+        self.advance_ui(t);
+        self.with_owed(calls)
+    }
+
+    fn route_pointer(&mut self, input: Input, t: f64) -> Vec<EngineCall> {
         // Hover drives `hover` motion sources.
         if let Input::Move { x, y, .. } | Input::Down { x, y, .. } = input {
             self.hovered = self.hit(x, y);
@@ -954,6 +1264,9 @@ impl Runtime {
         let Some(control) = self.surface.controls.get(&id).cloned() else {
             return Vec::new();
         };
+        if matches!(input, Input::Wheel { .. } | Input::Key { .. }) {
+            self.touch_popover(id, t);
+        }
         let position = self.position(id, &control);
         let bounds = self.boxes.get(&id).copied().unwrap_or_default();
         // Gestures work in the control's own (box) space: a fader in a
@@ -981,6 +1294,7 @@ impl Runtime {
             let uv = (u.unwrap_or(0.5), v.unwrap_or(0.5));
             return self.feed_handle(id, &control, input, uv, area, t);
         }
+        let input = ui::finely(&control, input);
         // A stepped param moves a whole detent per wheel notch or arrow key:
         // the gesture's small nudges would snap straight back.
         if let Some(calls) = self.step_by_detent(id, &control, &input, t) {
@@ -989,7 +1303,7 @@ impl Runtime {
         let outputs = self
             .gestures
             .entry(id)
-            .or_insert_with(|| Gesture::new(control.kind.clone()))
+            .or_insert_with(|| Gesture::of(&control))
             .handle(input, position, bounds);
         let mut calls = Vec::new();
         for o in outputs {
@@ -1000,19 +1314,24 @@ impl Runtime {
 
     /// Advance time: flush coalesced edits, fire footswitch holds.
     pub fn poll(&mut self, t: f64) -> Vec<EngineCall> {
-        let mut calls: Vec<EngineCall> = self
-            .coalescer
-            .poll(t)
-            .into_iter()
-            .map(|e| EngineCall::SetParam {
-                addr: e.addr,
-                value: e.value,
-                phase: e.phase,
-            })
-            .collect();
+        self.advance_ui(t);
+        // First what the held control does with the time, so what is flushed
+        // is its latest.
+        let mut calls = std::mem::take(&mut self.owed);
         if let Some(id) = self.captured {
             calls.extend(self.feed(id, Input::Tick { t }, t));
         }
+        calls.extend(self.tick_held(t));
+        calls.extend(
+            self.coalescer
+                .poll(t)
+                .into_iter()
+                .map(|e| EngineCall::SetParam {
+                    addr: e.addr,
+                    value: e.value,
+                    phase: e.phase,
+                }),
+        );
         calls
     }
 
@@ -1387,6 +1706,7 @@ impl Runtime {
                     lit,
                     position: self.position(id, control),
                     bipolar: info.is_some_and(|p| p.bipolar),
+                    arc_from: self.arc_from(control),
                     value_text: info.map(|p| p.display_as(value, control.format.as_ref())),
                     label_text: info
                         .map(|p| p.short_name.clone().unwrap_or_else(|| p.name.clone())),
@@ -1409,6 +1729,7 @@ impl Runtime {
     /// slots driven by its current state.
     #[must_use]
     pub fn frame(&self, t: f64) -> Scene {
+        self.set_now(t);
         let mut scene = self.surface.scene.clone();
         for (id, control) in &self.surface.controls {
             // Nothing to drive in an unused item or a closed popover.
@@ -1431,11 +1752,13 @@ impl Runtime {
     #[must_use]
     pub fn animating(&self) -> bool {
         self.captured.is_some()
+            || !self.owed.is_empty()
             || !self.meters.is_empty()
             || !self.histories.is_empty()
             || self.motion_animating()
             || self.ui.edit.is_some()
             || self.reads_clock()
+            || self.transitioning()
     }
 
     /// Controls whose parameter is a choice/toggle (for selector hit-mapping).
@@ -1464,6 +1787,16 @@ fn baseline(style: PlotStyle, y: &PlotRange) -> f64 {
 }
 
 /// Series `name`, or the first.
+fn hash_axis(x: &Axis, h: &mut impl Hasher) {
+    std::mem::discriminant(x).hash(h);
+    match *x {
+        Axis::Linear { min: a, max: b } | Axis::Log { f_min: a, f_max: b } => {
+            (a.to_bits(), b.to_bits()).hash(h);
+        }
+        Axis::Time { len } => len.hash(h),
+    }
+}
+
 fn pick<'a>(all: &'a [Series], name: Option<&str>) -> Option<&'a Series> {
     match name {
         Some(n) => all.iter().find(|s| s.name == n),
@@ -1547,4 +1880,17 @@ fn box_to_screen(scene: &Scene, id: NodeId, boxes: &HashMap<NodeId, Bounds>) -> 
         world = Some(world.map_or(g, |w| compose(&w, &g)));
     }
     world
+}
+
+/// Hash what `inputs` read, whatever it is worth now.
+fn hash_sources(inputs: &[crate::surface::proto::CurveInput], h: &mut impl Hasher) {
+    for input in inputs.iter().filter(|i| i.name != "marker") {
+        input.name.hash(h);
+        match &input.source {
+            InputSource::Param { addr } => addr.hash(h),
+            InputSource::Stream { id, channel } => (id, channel).hash(h),
+            InputSource::Const { value } => value.to_bits().hash(h),
+            InputSource::Feed { id } => id.hash(h),
+        }
+    }
 }

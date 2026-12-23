@@ -77,15 +77,21 @@ impl Runtime {
                 id,
                 channel: Some(c),
             } => self.stream_value(id, Some(*c)).map(|v| vec![v]),
-            ShaderInputSource::Stream { id, channel: None } => self.streams.get(id).cloned(),
+            ShaderInputSource::Stream { id, channel: None } => {
+                self.streams.get(id).map(|f| f.to_vec())
+            }
             ShaderInputSource::Const { values } => Some(values.clone()),
             ShaderInputSource::Curve {
                 provider,
                 inputs,
                 series,
             } => {
-                let all =
-                    self.curve_series(provider, inputs, &Axis::Linear { min: 0.0, max: 1.0 })?;
+                let all = self.curve_series(
+                    provider,
+                    inputs,
+                    &Axis::Linear { min: 0.0, max: 1.0 },
+                    None,
+                )?;
                 let s = pick(&all, series.as_deref())?;
                 Some(s.points.iter().flat_map(|(x, y)| [*x, *y]).collect())
             }

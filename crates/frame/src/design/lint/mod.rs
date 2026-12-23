@@ -31,7 +31,8 @@ use std::collections::{BTreeMap, HashMap};
 use crate::document::proto::{Color, Node, NodeId, PaintKind, Scene};
 use crate::render::LayoutBox;
 use crate::surface::proto::{
-    BUILTIN_CURVES, Catalog, Control, ControlKind, MidiMessage, SlotRole, Source,
+    BUILTIN_CURVES, BUILTIN_FITS, Catalog, Chord, Control, ControlKind, CurveInput, MidiMessage,
+    SlotRole, Source,
 };
 use facet::Facet;
 use serde::{Deserialize, Serialize};
@@ -110,6 +111,7 @@ pub fn lint(scene: &Scene, catalog: &Catalog, config: &Config) -> Vec<Issue> {
     for (node, control) in &controls {
         cx.binding(node, control);
         cx.curve(node, control);
+        cx.behaviors(node, control);
         cx.handle(node, control);
         cx.slots(node, control);
         cx.touch(node, control);
@@ -212,7 +214,220 @@ impl Cx<'_> {
         else {
             return;
         };
-        let Some((_, required)) = BUILTIN_CURVES.iter().find(|(name, _)| name == provider) else {
+        self.provider(node, provider, inputs);
+        if let Some(b) = &control.between {
+            let other = b.provider.as_ref().unwrap_or(provider);
+            let args = if b.inputs.is_empty() {
+                inputs
+            } else {
+                &b.inputs
+            };
+            if other != provider || args != inputs {
+                self.provider(node, other, args);
+            }
+            if !control.slots.iter().any(|s| s.role == SlotRole::Area) {
+                self.push(
+                    Severity::Error,
+                    "slot-missing",
+                    node,
+                    "it fills between two curves, with no Area to fill".into(),
+                    "add an Area slot pointing at a child vector".into(),
+                );
+            }
+        }
+    }
+
+    /// The nodes a behaviour names are in the document, and what it adds
+    /// items to is a repeat.
+    /// What a transition names is there, and is not itself or inside it.
+    fn transition(&mut self, node: &Node, control: &Control) {
+        let ControlKind::Transition(tr) = &control.kind else {
+            return;
+        };
+        for f in &tr.fade {
+            self.names(node, "fades", NodeId(f.node));
+        }
+        if let Some(into) = tr.into.map(NodeId)
+            && self.names(node, "goes into", into)
+            && self.scene.walk(node.id).contains(&into)
+        {
+            self.push(
+                Severity::Error,
+                "transition-into",
+                node,
+                format!("it goes into {into}, which is itself or inside it"),
+                "name a node outside the part that moves".into(),
+            );
+        }
+        if tr.into.is_none() && tr.fade.is_empty() {
+            self.push(
+                Severity::Warning,
+                "transition-into",
+                node,
+                "a transition that neither goes anywhere nor fades anything".into(),
+                "give it `into`, or `fade`".into(),
+            );
+        }
+    }
+
+    /// The menu it opens is one, and the feel of its drag can be felt.
+    fn hands(&mut self, node: &Node, control: &Control) {
+        let Some(i) = &control.interact else {
+            return;
+        };
+        if let Some(menu) = i.opens.map(NodeId)
+            && self.names(node, "opens", menu)
+            && !self
+                .scene
+                .node(menu)
+                .and_then(|n| n.control.as_ref())
+                .is_some_and(|c| matches!(c.kind, ControlKind::Menu { .. }))
+        {
+            self.push(
+                Severity::Error,
+                "behavior-node",
+                node,
+                format!("it opens {menu}, which is not a menu"),
+                "name the node whose control is the `Menu`".into(),
+            );
+        }
+        let mut wrong = |message: &str, fix: &str| {
+            self.push(
+                Severity::Error,
+                "drag-feel",
+                node,
+                message.into(),
+                fix.into(),
+            );
+        };
+        if i.fine
+            .is_some_and(|f| f.chord == Chord::NONE || f.scale <= 0.0)
+        {
+            wrong(
+                "its fine drag has no keys, or no travel",
+                "give `fine` a chord and a scale above 0",
+            );
+        }
+        if i.sweep.is_some_and(|s| {
+            s.slow_px <= 0.0 || s.fast_px <= 0.0 || s.slow < 0.0 || s.fast <= s.slow
+        }) {
+            wrong(
+                "its sweep has a distance of 0, or a fast speed below its slow one",
+                "give `sweep` distances above 0 and `fast` above `slow`",
+            );
+        }
+        if i.slop < 0.0 {
+            wrong("its slop is below 0", "give `slop` a distance in px");
+        }
+        if i.sweep.is_some() && !matches!(control.kind, ControlKind::Knob { .. }) {
+            wrong("only a knob has a sweep", "remove `sweep`");
+        }
+        if !i.add.is_empty() && !matches!(control.kind, ControlKind::Canvas { add: Some(_), .. }) {
+            wrong(
+                "it has variants of an add, and adds nothing",
+                "put `add` in the `interact` of a canvas with an add rule",
+            );
+        }
+    }
+
+    fn behaviors(&mut self, node: &Node, control: &Control) {
+        self.transition(node, control);
+        self.hands(node, control);
+        if let ControlKind::Handle { x_map, y_map, .. } = &control.kind
+            && x_map.scale.iter().chain(&y_map.scale).any(|s| s.by == 0.0)
+        {
+            self.push(
+                Severity::Error,
+                "handle-share",
+                node,
+                "it stands at no share of its value".into(),
+                "give `scale` a `by` other than 0".into(),
+            );
+        }
+        for dim in control.peaks.iter().flat_map(|p| &p.dim) {
+            self.names(node, "dims", NodeId(dim.node));
+        }
+        let Some(d) = &control.draw else {
+            return;
+        };
+        for dim in &d.dim {
+            self.names(node, "dims", NodeId(dim.node));
+        }
+        if let ControlKind::Canvas { x, y, .. } = &control.kind {
+            for (name, axis) in [("x", x), ("y", y)] {
+                let (lo, hi) = (axis.from_unit(0.0), axis.from_unit(1.0));
+                if !lo.is_finite() || !hi.is_finite() || lo == hi {
+                    self.push(
+                        Severity::Error,
+                        "draw-axis",
+                        node,
+                        format!("it is drawn on over an {name} axis from {lo} to {hi}"),
+                        format!("give {name} two different ends"),
+                    );
+                } else if lo > hi && d.fit.is_some() {
+                    self.push(
+                        Severity::Warning,
+                        "draw-axis",
+                        node,
+                        format!("its {name} axis runs backwards, from {lo} to {hi}: what is drawn upwards lowers the value"),
+                        format!("swap the ends of {name} unless that is meant"),
+                    );
+                }
+            }
+        }
+        if let Some(f) = &d.fit {
+            self.repeats(node, "fits into", NodeId(f.repeat));
+            if !BUILTIN_FITS.iter().any(|(n, _)| *n == f.provider) {
+                self.push(
+                    Severity::Warning,
+                    "fit-provider",
+                    node,
+                    format!(
+                        "no builtin fitter `{}`; it fits only where an engine registers one",
+                        f.provider
+                    ),
+                    format!(
+                        "use a builtin{}",
+                        nearest(&f.provider, BUILTIN_FITS.iter().map(|(n, _)| *n))
+                    ),
+                );
+            }
+        }
+    }
+
+    fn names(&mut self, node: &Node, does: &str, id: NodeId) -> bool {
+        let there = self.scene.node(id).is_some();
+        if !there {
+            self.push(
+                Severity::Error,
+                "behavior-node",
+                node,
+                format!("it {does} {id}, which is not in the document"),
+                "name a node of this document by its id".into(),
+            );
+        }
+        there
+    }
+
+    fn repeats(&mut self, node: &Node, does: &str, id: NodeId) {
+        let is = |s: &Scene| {
+            s.node(id)
+                .and_then(|n| n.control.as_ref())
+                .is_some_and(|c| matches!(c.kind, ControlKind::Repeat { .. }))
+        };
+        if self.names(node, does, id) && !is(self.scene) {
+            self.push(
+                Severity::Error,
+                "behavior-node",
+                node,
+                format!("it {does} {id}, which is not a repeat"),
+                "name the node whose control is the `Repeat`".into(),
+            );
+        }
+    }
+
+    fn provider(&mut self, node: &Node, provider: &str, inputs: &[CurveInput]) {
+        let Some((_, required)) = BUILTIN_CURVES.iter().find(|(name, _)| *name == provider) else {
             let known: Vec<&str> = BUILTIN_CURVES.iter().map(|(n, _)| *n).collect();
             self.push(
                 Severity::Warning,
@@ -226,7 +441,7 @@ impl Cx<'_> {
         let has = |name: &str| inputs.iter().any(|i| i.name == name);
         let mut missing: Vec<&str> = required.iter().copied().filter(|r| !has(r)).collect();
         // An EQ needs at least one band.
-        if *provider == "eq.response"
+        if provider == "eq.response"
             && !inputs
                 .iter()
                 .any(|i| i.name.starts_with('b') && i.name.ends_with("_freq"))
@@ -335,7 +550,8 @@ impl Cx<'_> {
             | ControlKind::Repeat { .. }
             | ControlKind::Canvas { .. }
             | ControlKind::Popover { .. }
-            | ControlKind::Menu { .. } => &[],
+            | ControlKind::Menu { .. }
+            | ControlKind::Transition(_) => &[],
         };
         for (any_of, what) in needs {
             if !any_of.iter().any(|r| has(*r)) {

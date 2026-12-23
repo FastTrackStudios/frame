@@ -18,11 +18,14 @@
 #[cfg(feature = "host-scene")]
 mod vectors;
 use std::path::{Path, PathBuf};
-use std::time::{Duration, Instant};
+use std::time::Duration;
+
+// std's clock on a desktop, the page's in a browser.
+use web_time::Instant;
 
 use crate::document::proto::{NodeId, PaintKind, Scene};
 use crate::surface::proto::{Catalog, ParamAddr, ParamValue, Source as Binding, TextValue};
-use crate::surface::runtime::{Bounds, EngineCall, Input, Runtime, Surface};
+use crate::surface::runtime::{Bounds, EngineCall, Input, Key, KeyCode, Runtime, Surface};
 use vello::wgpu;
 use vello::{AaConfig, Renderer, RendererOptions};
 
@@ -170,14 +173,16 @@ pub struct LiveSurface {
     dirty: bool,
     time_dependent: bool,
     /// When the last render began, to pace clock-driven redraws.
-    rendered_at: Option<std::time::Instant>,
+    rendered_at: Option<Instant>,
     /// The pace of clock-driven renders.
     clock_frame: std::time::Duration,
     /// Whether motion may run on its own (see [`LiveSurface::set_animate`]).
     animate: bool,
     /// Held still, motion still runs until then after a change, so a
     /// needle's spring finishes its move rather than freezing mid-way.
-    settle_until: Option<std::time::Instant>,
+    settle_until: Option<Instant>,
+    drew_transition: bool,
+    key_ups: bool,
     error: Option<String>,
     /// Fill the element exactly rather than fit it (pictures).
     stretch: bool,
@@ -264,6 +269,52 @@ impl LiveSurface {
         let markup = markup.into();
         let (surface, cat) = load(&markup, catalog.as_deref())?;
         let stamps = (stamp(&markup), catalog.as_deref().and_then(stamp));
+        Self::made(surface, cat, markup, catalog, stamps)
+    }
+
+    /// A face from its markup's text (a `.frame` file's), the pictures and
+    /// fonts of its sidecar (`assets`, by id: see
+    /// [`crate::document::io::manifest_files`]) and its catalog's text (its
+    /// params' ranges and defaults): no files, for a host that has none to
+    /// open (a browser fetches them). It never reloads.
+    ///
+    /// # Errors
+    /// Markup that doesn't parse, a catalog that doesn't read, or a surface
+    /// with no page.
+    pub fn from_text(
+        markup: &str,
+        assets: std::collections::BTreeMap<
+            crate::document::proto::AssetId,
+            crate::document::proto::Asset,
+        >,
+        catalog: Option<&str>,
+    ) -> Result<Self, String> {
+        let scene = crate::document::text::parse(markup, assets)
+            .map_err(|e| format!("the face's markup: {e}"))?;
+        let cat = match catalog {
+            Some(text) => {
+                serde_json::from_str::<Catalog>(text).map_err(|e| format!("the catalog: {e}"))?
+            }
+            None => Catalog::default(),
+        };
+        Self::made(
+            Surface::from_scene(scene),
+            cat,
+            PathBuf::new(),
+            None,
+            (None, None),
+        )
+    }
+
+    /// The surface running `surface` against `cat`, watching `markup` and
+    /// `catalog` (none, empty: nothing to watch).
+    fn made(
+        surface: Surface,
+        cat: Catalog,
+        markup: PathBuf,
+        catalog: Option<PathBuf>,
+        stamps: (Option<u64>, Option<u64>),
+    ) -> Result<Self, String> {
         let mut me = Self {
             markup,
             catalog_path: catalog,
@@ -296,6 +347,8 @@ impl LiveSurface {
             clock_frame: CLOCK_FRAME,
             animate: true,
             settle_until: None,
+            drew_transition: false,
+            key_ups: false,
             error: None,
         };
         me.install(Runtime::new(surface, cat))?;
@@ -304,6 +357,7 @@ impl LiveSurface {
 
     /// Lay out a runtime and make it the one running.
     fn install(&mut self, mut rt: Runtime) -> Result<(), String> {
+        rt.set_key_ups(self.key_ups);
         rt.set_text_measure(std::sync::Arc::new(
             |data: &crate::document::proto::TextData, text: &str| {
                 crate::render::text_advance(
@@ -444,9 +498,10 @@ impl LiveSurface {
                 if catalog != *rt.catalog() {
                     // New params (a regenerated page): start from the old
                     // values where the addresses carry over.
-                    let values = rt.values();
-                    rt = Runtime::new(surface, catalog);
-                    rt.apply_values(values);
+                    let mut next = Runtime::new(surface, catalog);
+                    rt.hand_over(&mut next);
+                    next.apply_values(rt.values());
+                    rt = next;
                 } else {
                     rt.swap_surface(surface);
                 }
@@ -594,11 +649,10 @@ impl LiveSurface {
     /// LFO is between frames is still moving.
     #[must_use]
     pub fn is_moving(&self) -> bool {
-        let moving = self.animate
-            || self
-                .settle_until
-                .is_some_and(|at| std::time::Instant::now() < at);
-        self.dirty || (moving && (self.time_dependent || self.rt.animating()))
+        let moving = self.animate || self.settle_until.is_some_and(|at| Instant::now() < at);
+        self.dirty
+            || self.transitioning()
+            || (moving && (self.time_dependent || self.rt.animating()))
     }
 
     /// Whether the host should render again: something changed (an edit,
@@ -613,13 +667,20 @@ impl LiveSurface {
         let due = self
             .rendered_at
             .is_none_or(|at| at.elapsed() >= self.clock_frame);
-        let moving = self.animate
-            || self
-                .settle_until
-                .is_some_and(|at| std::time::Instant::now() < at);
+        let moving = self.animate || self.settle_until.is_some_and(|at| Instant::now() < at);
         // A deferred check still out is read by the next render.
         let checking = self.gpu.as_ref().is_some_and(|g| g.stage.checking());
-        self.dirty || checking || (moving && due && (self.time_dependent || self.rt.animating()))
+        self.dirty
+            || self.transitioning()
+            || checking
+            || (moving && due && (self.time_dependent || self.rt.animating()))
+    }
+
+    /// The interface is moving (a popover fading), or was in the last frame
+    /// drawn: these run at the host's full pace, whether or not the design
+    /// animates.
+    fn transitioning(&self) -> bool {
+        self.drew_transition || self.rt.transitioning()
     }
 
     fn t(&self) -> f64 {
@@ -686,6 +747,7 @@ impl LiveSurface {
         let t = self.t();
         let at = self.view.to_surface(x, y);
         self.cursor = Some(at);
+        let before = self.rt.ui_mark();
         let calls = self.rt.pointer(
             Input::Move {
                 x: at.0,
@@ -695,7 +757,7 @@ impl LiveSurface {
             },
             t,
         );
-        if self.dragging.is_some() || !calls.is_empty() {
+        if self.dragging.is_some() || !calls.is_empty() || self.rt.ui_mark() != before {
             self.dirty = true;
         }
         self.dispatch(calls);
@@ -710,9 +772,86 @@ impl LiveSurface {
         self.dirty = true;
     }
 
+    /// The pointer left the element: nothing is hovered any more (a drag
+    /// goes on).
+    pub fn pointer_leave(&mut self) {
+        let t = self.t();
+        let before = self.rt.ui_mark();
+        self.rt.pointer_left(t);
+        self.dirty |= self.rt.ui_mark() != before;
+    }
+
+    /// A right-click: the menu of what is there.
+    pub fn context_click(&mut self, x: f64, y: f64) {
+        let t = self.t();
+        let at = self.view.to_surface(x, y);
+        self.cursor = Some(at);
+        let calls = self.rt.context_click(at.0, at.1, t);
+        self.dispatch(calls);
+        self.dirty = true;
+    }
+
+    /// The right button came up: a menu row it was dragged onto is picked.
+    pub fn context_release(&mut self) {
+        let t = self.t();
+        let (x, y) = self.cursor.unwrap_or_default();
+        let calls = self.rt.context_release(x, y, t);
+        self.dispatch(calls);
+        self.dirty = true;
+    }
+
+    /// A key went down (or repeats); false when nothing here uses it.
+    pub fn key(&mut self, key: Key, mods: Modifiers) -> bool {
+        let t = self.t();
+        let Some(calls) = self.rt.key(key, mods, t) else {
+            return false;
+        };
+        self.dispatch(calls);
+        self.dirty = true;
+        true
+    }
+
+    /// [`Self::key`], from a host that knows the key cap (see
+    /// [`Runtime::key_at`]).
+    pub fn key_at(&mut self, key: Key, code: KeyCode, mods: Modifiers) -> bool {
+        let t = self.t();
+        let Some(calls) = self.rt.key_at(key, code, mods, t) else {
+            return false;
+        };
+        self.dispatch(calls);
+        self.dirty = true;
+        true
+    }
+
+    /// The key [`Self::key_at`] said came up.
+    pub fn key_up_at(&mut self, key: Key, code: KeyCode) {
+        let t = self.t();
+        let calls = self.rt.key_up_at(key, code, t);
+        self.dispatch(calls);
+        self.dirty = true;
+    }
+
+    /// Say that this host calls [`Self::key_up`] (see
+    /// [`Runtime::set_key_ups`]).
+    pub fn set_key_ups(&mut self, sends: bool) {
+        self.key_ups = sends;
+        self.rt.set_key_ups(sends);
+    }
+
+    /// A key came up.
+    pub fn key_up(&mut self, key: Key) {
+        let t = self.t();
+        let calls = self.rt.key_up(key, t);
+        self.dispatch(calls);
+        self.dirty = true;
+    }
+
+    /// Capture and the keyboard went elsewhere: a drag ends, held keys are
+    /// let go.
     pub fn cancel(&mut self) {
         let t = self.t();
-        let calls = self.rt.pointer(Input::Cancel { t }, t);
+        let mut calls = self.rt.pointer(Input::Cancel { t }, t);
+        calls.extend(self.rt.release_keys(t));
         self.dragging = None;
         self.dispatch(calls);
     }
@@ -780,7 +919,7 @@ impl LiveSurface {
         if self.responsive {
             self.respond(width, height);
         }
-        self.rendered_at = Some(std::time::Instant::now());
+        self.rendered_at = Some(Instant::now());
         if self.dirty {
             self.settle_until = self.rendered_at.map(|at| at + SETTLE);
         }
@@ -827,6 +966,7 @@ impl LiveSurface {
         );
         self.time_dependent = false;
         self.dirty = false;
+        self.drew_transition = self.rt.transitioning();
     }
 
     /// Paint the surface's vectors fitted to a `width × height` box placed
@@ -843,7 +983,7 @@ impl LiveSurface {
         height: f64,
         transform: [f64; 6],
     ) {
-        self.rendered_at = Some(std::time::Instant::now());
+        self.rendered_at = Some(Instant::now());
         if self.dirty {
             self.settle_until = self.rendered_at.map(|at| at + SETTLE);
         }
@@ -870,6 +1010,7 @@ impl LiveSurface {
         );
         self.time_dependent = false;
         self.dirty = false;
+        self.drew_transition = self.rt.transitioning();
     }
 
     /// Render at `width × height` physical px (`scale` physical px per
@@ -889,7 +1030,7 @@ impl LiveSurface {
         if self.responsive {
             self.respond(width, height);
         }
-        self.rendered_at = Some(std::time::Instant::now());
+        self.rendered_at = Some(Instant::now());
         if self.dirty {
             self.settle_until = self.rendered_at.map(|at| at + SETTLE);
         }
@@ -986,6 +1127,7 @@ impl LiveSurface {
         );
         gpu.queue.submit(Some(encoder.finish()));
         self.dirty = false;
+        self.drew_transition = self.rt.transitioning();
         Ok((target.clone(), fresh))
     }
 }

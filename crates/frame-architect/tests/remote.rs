@@ -7,7 +7,7 @@ use std::sync::mpsc::Receiver;
 use std::time::Duration;
 
 use architect::{LayerRouter, Services as _};
-use frame::surface::proto::{EditPhase, EntryId, ParamAddr};
+use frame::surface::proto::{EditPhase, EntryId, ParamAddr, PathPoint};
 use frame::surface::runtime::sync::{self, Engine};
 use frame::surface::runtime::{EngineCall, Surface};
 use frame_architect::memory::Memory;
@@ -180,4 +180,28 @@ async fn connecting_to_nothing_fails_fast() {
     drop(listener);
     assert!(remote::connect_ws(&url, None).await.is_err());
     assert!(remote::connect_ws_stream(&url, None).await.is_err());
+}
+
+/// A path drawn on a canvas crosses the link as one call.
+#[tokio::test]
+async fn a_drawn_path_arrives_whole() {
+    let engine = Memory::demo();
+    let action = frame::surface::proto::SurfaceEngine::catalog(&engine).actions[0]
+        .id
+        .clone();
+    let server = Server::start(engine.clone().into_router());
+    let client = remote::connect_ws(&server.url, None).await.unwrap();
+    let path: Vec<PathPoint> = (0..200)
+        .map(|i| PathPoint {
+            x: 20.0 + f64::from(i),
+            y: -f64::from(i) / 10.0,
+        })
+        .collect();
+    let draw = |action: &EntryId| EngineCall::Draw {
+        action: action.clone(),
+        path: path.clone(),
+    };
+    client.call(draw(&action)).await.unwrap();
+    assert_eq!(engine.drawn(), vec![(action, path.clone())]);
+    assert!(client.call(draw(&EntryId::new("nothing"))).await.is_err());
 }

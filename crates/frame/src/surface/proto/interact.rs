@@ -28,6 +28,7 @@ use facet::Facet;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
+use crate::surface::proto::behavior::{Easing, Grow};
 use crate::surface::proto::param::{EntryId, ParamAddr};
 
 /// The index placeholder in templated addresses, names and text.
@@ -145,6 +146,62 @@ pub struct KeyRule {
     /// The character (case-insensitive).
     pub key: String,
     pub commands: Vec<Command>,
+    /// Run when the key comes up again (heard only while it is held: a
+    /// rule with these does nothing on a host that sends no key-ups).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[facet(default)]
+    pub release: Vec<Command>,
+}
+
+/// The fine drag of a control, instead of Shift for a tenth.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize, Facet)]
+pub struct Fine {
+    /// Held for a fine drag, wheel or arrow key; other keys may be held too.
+    pub chord: Chord,
+    /// The share of the travel that counts.
+    pub scale: f64,
+}
+
+impl Default for Fine {
+    fn default() -> Self {
+        Self {
+            chord: Chord::SHIFT,
+            scale: crate::surface::runtime::gesture::FINE,
+        }
+    }
+}
+
+/// A knob whose travel depends on the hand's speed: dragged slowly it takes
+/// `slow_px` for a full sweep, dragged quickly `fast_px`, in between by how
+/// fast it goes.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize, Facet)]
+pub struct Sweep {
+    pub slow_px: f64,
+    pub fast_px: f64,
+    /// At or below this speed it is slow, px per ms.
+    #[serde(default = "slow_speed")]
+    #[facet(default = slow_speed())]
+    pub slow: f64,
+    /// At or above this speed it is fast, px per ms.
+    #[serde(default = "fast_speed")]
+    #[facet(default = fast_speed())]
+    pub fast: f64,
+}
+
+fn slow_speed() -> f64 {
+    0.05
+}
+
+fn fast_speed() -> f64 {
+    1.0
+}
+
+/// Set on an item added by a double-click with `chord` held, after the add
+/// rule's own: another kind of item.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Facet)]
+pub struct AddVariant {
+    pub chord: Chord,
+    pub set: Vec<Assign>,
 }
 
 /// What a click with a chord does.
@@ -195,6 +252,8 @@ pub enum Command {
     Edit { node: Uuid },
     /// Add an item where the menu was opened (a canvas's [`AddRule`]).
     Add,
+    /// Step a choice to its previous option, wrapping.
+    CycleBack { addr: ParamAddr },
 }
 
 /// A test of a param's value in engineering units (option index, 0/1, the
@@ -263,9 +322,31 @@ impl Condition {
 pub struct Zoom {
     pub param: ParamAddr,
     pub spans: Vec<f64>,
+    /// Takes this long (ms) from one span to the next (0: at once).
+    #[serde(default)]
+    #[facet(default)]
+    pub ease_ms: f64,
+    #[serde(default)]
+    #[facet(default)]
+    pub easing: Easing,
+    /// Widens while a handle is dragged past its edge.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[facet(default)]
+    pub grow: Option<Grow>,
 }
 
 impl Zoom {
+    #[must_use]
+    pub fn new(param: impl Into<String>, spans: Vec<f64>) -> Self {
+        Self {
+            param: ParamAddr::new(param),
+            spans,
+            ease_ms: 0.0,
+            easing: Easing::Linear,
+            grow: None,
+        }
+    }
+
     /// The span option `index` picks (the last for an index past the end).
     #[must_use]
     pub fn span(&self, index: f64) -> Option<f64> {
@@ -311,6 +392,28 @@ pub struct Interact {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[facet(default)]
     pub menu: Option<Uuid>,
+    /// The [`Menu`](crate::surface::proto::ControlKind::Menu) node a press
+    /// opens under this control. Click it and pick a row, or press, drag
+    /// onto a row and let go.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[facet(default)]
+    pub opens: Option<Uuid>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[facet(default)]
+    pub fine: Option<Fine>,
+    /// Knobs only.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[facet(default)]
+    pub sweep: Option<Sweep>,
+    /// On a canvas with an [`AddRule`].
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[facet(default)]
+    pub add: Vec<AddVariant>,
+    /// How far (px) a press moves before it drags: less is a click, and
+    /// changes nothing.
+    #[serde(default)]
+    #[facet(default)]
+    pub slop: f64,
 }
 
 impl Interact {
@@ -434,6 +537,10 @@ pub struct MenuItem {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[facet(default)]
     pub submenu: Option<Uuid>,
+    /// Off (dimmed, not picked) while this does not hold.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[facet(default)]
+    pub enabled: Option<Condition>,
 }
 
 impl MenuItem {
@@ -446,6 +553,7 @@ impl MenuItem {
             checked: None,
             check: None,
             submenu: None,
+            enabled: None,
         }
     }
 

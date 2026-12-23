@@ -9,7 +9,9 @@ use std::time::Duration;
 use frame::document::proto::{NodeId, PaintKind, Scene};
 use frame::surface::proto::{Catalog, ControlKind, ParamAddr, ParamValue, Source as Binding};
 use frame::surface::runtime::sync::{Engine, EngineError};
-use frame::surface::runtime::{Bounds, EngineCall, Input, Key, Modifiers, Runtime, Surface, sync};
+use frame::surface::runtime::{
+    Bounds, EngineCall, Input, Key, KeyCode, Modifiers, Runtime, Surface, sync,
+};
 use frame_architect::memory::Memory;
 use frame_architect::remote::Incoming;
 
@@ -302,7 +304,9 @@ impl Player {
                             if catalog != *self.rt.catalog() {
                                 self.catalog_changed = true;
                                 let surface = self.rt.surface().clone();
-                                self.rt = Runtime::new(surface, catalog);
+                                let mut next = Runtime::new(surface, catalog);
+                                self.rt.hand_over(&mut next);
+                                self.rt = next;
                                 let boxes = frame::render::build_scene_layout_boxes(
                                     &self.rt.surface().scene,
                                     self.page,
@@ -372,7 +376,8 @@ impl Player {
 
     /// Capture lost (window blurred).
     pub fn cancel(&mut self, t: f64) {
-        let calls = self.rt.pointer(Input::Cancel { t }, t);
+        let mut calls = self.rt.pointer(Input::Cancel { t }, t);
+        calls.extend(self.rt.release_keys(t));
         self.dragging = None;
         self.dispatch(calls);
     }
@@ -389,8 +394,14 @@ impl Player {
     /// A key: to the text field being edited, an open menu, the
     /// selection, else the last-clicked control. False when nothing took
     /// it (the host may use it: Escape quits).
-    pub fn key(&mut self, key: Key, mods: Modifiers, t: f64) -> bool {
-        if let Some(calls) = self.rt.key(key, mods, t) {
+    pub fn key(&mut self, key: Key, code: Option<KeyCode>, mods: Modifiers, t: f64) -> bool {
+        // The window says when it comes up (`key_up`).
+        self.rt.set_key_ups(true);
+        let calls = match code {
+            Some(code) => self.rt.key_at(key, code, mods, t),
+            None => self.rt.key(key, mods, t),
+        };
+        if let Some(calls) = calls {
             self.dispatch(calls);
             return true;
         }
@@ -401,6 +412,14 @@ impl Player {
         let calls = self.rt.feed(id, Input::Key { key, mods }, t);
         self.dispatch(calls);
         true
+    }
+
+    pub fn key_up(&mut self, key: Key, code: Option<KeyCode>, t: f64) {
+        let calls = match code {
+            Some(code) => self.rt.key_up_at(key, code, t),
+            None => self.rt.key_up(key, t),
+        };
+        self.dispatch(calls);
     }
 
     /// Typed text (key characters, IME commits) into the field being
@@ -425,6 +444,13 @@ impl Player {
     pub fn context(&mut self, at: (f64, f64), t: f64) {
         self.cursor = Some(at);
         let calls = self.rt.context_click(at.0, at.1, t);
+        self.dispatch(calls);
+    }
+
+    /// The right button came up: a menu row it was dragged onto is picked.
+    pub fn context_release(&mut self, t: f64) {
+        let (x, y) = self.cursor.unwrap_or_default();
+        let calls = self.rt.context_release(x, y, t);
         self.dispatch(calls);
     }
 

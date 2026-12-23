@@ -274,6 +274,197 @@ A gradient without a `transform` runs left to right across the node, so this met
   correctly without it (non-GPU renderers skip shaders).
 
 
+## Controls and interactions
+
+`control={{…}}` makes a node do something: its `kind`, its `binding` to an
+engine's catalog, the `slots` it drives, and rules on top. Everything below is
+optional; a control without it behaves as it always has. Times are
+milliseconds, `easing` is one of `linear`, `ease_in`, `ease_out`, `ease_in_out`,
+`cosine`, `step`, ids are node uuids, and `{n}` in an address is the item's
+index inside a `Repeat` (and in a popover or menu with a `context`).
+
+### Popovers over time (`presence`)
+
+```jsx
+<Frame name="Band panel" w=200 h=60 control={{"kind":{"Popover":{"anchor":"…","placement":"DockBottom","gap":0,"show":"Active","context":"…"}},"slots":[],"presence":{"hold_ms":1500,"ease_ms":200,"fade_in_ms":120,"leave_delay_ms":300,"fade_out_ms":200}}}>…</Frame>
+```
+
+- `hold_ms`: while one of its own controls is dragged, and this long after one
+  was last touched, the popover stays where it is (docked: its x), then eases
+  to its anchor over `ease_ms`. Going to another item it moves at once.
+- `enter_delay_ms`, `fade_in_ms`: how it comes.
+- `leave_delay_ms`, `fade_out_ms`: how it goes. Until it is gone the pointer
+  can go onto it and bring it back, for the item it showed.
+
+### Filling between two curves (`between`)
+
+A `Curve`'s `Area` slots fill down to its baseline; with `between` they fill
+up to another curve over the same axes. `between` may name a `provider`,
+`inputs` and a `series`; what it leaves out is the control's own.
+
+```jsx
+<Frame name="Dynamic reach" w=800 h=300 control={{"kind":{"Curve":{"provider":"eq.response","inputs":[{"name":"b1_freq","source":{"Param":{"addr":"eq/b1_freq"}}},{"name":"b1_gain","source":{"Param":{"addr":"eq/b1_gain"}}},{"name":"b1_dyn_range","source":{"Param":{"addr":"eq/b1_dyn_range"}}}],"series":"b1","style":"Line","x":{"Log":{"f_min":20,"f_max":20000}},"y":{"min":-12,"max":12,"curve":"Linear"}}},"slots":[{"role":"Area","node":"…"}],"between":{"series":"b1_dyn"}}}>…</Frame>
+```
+
+`eq.response` draws where a band's gain is now, too: feed it
+`b{n}_live_gain` (a stream: the dB the band's gain is moved by) and read the
+series `b{n}_live` (that band) or `live` (the sum).
+
+### A range that eases and grows (`zoom`)
+
+`zoom` spans a control's vertical axis ± the span its choice param picks.
+`ease_ms` (with `easing`) moves it from one span to the next. `grow` widens it
+while a handle is dragged past the top or bottom: the param goes to the next
+wider span and the handle stays under the pointer. Give every control of the
+plot (handles, curves, canvas) the same zoom.
+
+```jsx
+"zoom":{"param":"eq/range","spans":[3,6,12,30],"ease_ms":250,"easing":"cosine","grow":{"margin":0.05}}
+```
+
+- `top`, `bottom`: where the edges are when they aren't the plot's own, as
+  fractions of its height (it goes on under a bar).
+- `margin`: how far past the edge the pointer goes first, as a fraction of the
+  height; each further step takes as much again.
+
+### Drawing on a canvas (`draw`)
+
+A `Canvas` with a `draw` rule takes a freehand path. While `when` holds (a
+"draw" toggle) a press anywhere on it starts one; so does a press on its empty
+space with `chord`. Its `Trace` slots show the path as it is drawn; Escape
+drops it. Let go, the path leaves as one edit, in the canvas's axis units.
+
+```jsx
+"slots":[{"role":"Trace","node":"…"}],
+"draw":{"when":{"addr":"eq/drawing","at_least":0.5},"mode":"Function","action":"eq/draw","dim":[{"node":"…","opacity":0.2}],"fade_ms":150,"then":[{"Set":{"addr":"eq/drawing","value":0}}]}
+```
+
+- `mode`: `Function` (one height per x; drawing back takes back what is past
+  the pointer) or `Free`.
+- `action`: the engine action the path goes to (`SurfaceEngine::draw`).
+- `fit`: turns the path into items of a `Repeat` instead (or as well):
+  `{"provider":"eq.bands","repeat":"…","max":8,"replace":true,"fields":[{"name":"freq","addr":"eq/b{n}_freq"},…],"set":[…]}`.
+  Fitters: `eq.bands` (fields `freq`, `gain`, `q`, `shape`, `slope_index`;
+  input `tolerance`, dB) and `points` (`x`, `y`). An engine may register more.
+- `dim`: nodes that fade to a share of their opacity while a path is drawn
+  (`dim_armed`: as long as `when` holds). `then`: commands run after.
+- `max_points` (1024): a longer path is thinned.
+
+### Grabbing a spectrum's peaks (`peaks`)
+
+On a `Canvas` with an `add` rule: while the pointer rests on its empty space,
+the peaks of a spectrum feed get markers. Each `PeakMarker` slot (a node drawn
+on the canvas) takes one; the `PeakLabel` text of the same order says where it
+is. Dragging a marker adds an item at the peak and drags it.
+
+```jsx
+"slots":[{"role":"PeakMarker","node":"…"},{"role":"PeakLabel","node":"…"}],
+"peaks":{"feed":"eq/spectrum","min":-90,"max":0,"delay_ms":600,"fade_ms":200,"y":0,"dim":[{"node":"…","opacity":0.4}],"others":0.5}
+```
+
+- `min`, `max`: the feed's dB at the bottom and top (as its plot has them).
+- `floor` (-90 dB), `prominence` (6 dB), `spacing` (0.03 of the width): what
+  counts as a peak. As many are shown as there are markers, the tallest first.
+- `y`: the new item's value (left out: the marker's height); `set`: more
+  params set on it. `reach_px` (12): how near the pointer takes one.
+- `others`: the other markers' share of their opacity while one is pointed at.
+
+### Curves that read whole feeds
+
+A curve input's source is `{"Param":{"addr":"…"}}`, `{"Stream":{"id":"…","channel":null}}`
+(one reading), `{"Const":{"value":1}}`, or `{"Feed":{"id":"…"}}`: a feed's
+whole latest frame. `spectrum.collision` shades where two spectra fight:
+
+```jsx
+<Frame name="Collision" w=800 h=300 control={{"kind":{"Curve":{"provider":"spectrum.collision","inputs":[{"name":"a","source":{"Feed":{"id":"eq/spectrum"}}},{"name":"b","source":{"Feed":{"id":"eq/sidechain"}}},{"name":"margin","source":{"Const":{"value":9}}}],"series":"overlap","style":"Line","x":{"Log":{"f_min":20,"f_max":20000}},"y":{"min":-90,"max":0,"curve":"Linear"}}},"slots":[{"role":"Area","node":"…"}]}}>…</Frame>
+```
+
+Its series: `overlap` (the quieter spectrum, only where both reach `threshold`
+and are within `margin` dB), `upper` (the louder one there), `amount` (0–1).
+
+`spectrum.decay` shows a spectrum's tail dying away, each frequency at its own
+rate (a reverb's decay over its spectrum). Draw one `Curve` per line, all with
+the same inputs and each with its own `series`, stroke and opacity, under the
+live `Plot`:
+
+```jsx
+<Frame name="Tail 1" w=800 h=300 control={{"kind":{"Curve":{"provider":"spectrum.decay","inputs":[{"name":"spectrum","source":{"Feed":{"id":"verb/spectrum"}}},{"name":"decay","source":{"Feed":{"id":"verb/decay"}}},{"name":"lines","source":{"Const":{"value":4}}},{"name":"every","source":{"Const":{"value":0.25}}},{"name":"floor","source":{"Const":{"value":-90}}}],"series":"tail1","style":"Line","x":{"Log":{"f_min":20,"f_max":20000}},"y":{"min":-90,"max":0,"curve":"Linear"}}},"slots":[{"role":"Trace","node":"…"}]}}>…</Frame>
+```
+
+- `decay`: seconds to fall 60 dB, as a feed declared like a spectrum (log-spaced
+  bins, seconds for values), or one number (a param or a constant; 1 without it).
+- `d{n}_freq`, `d{n}_time`: the same as points from params, `d1_…` up, joined
+  over log frequency (a reverb's low and high decay).
+- Series: `held` (the highest the tail still is; the live level while it
+  sounds) and `tail1`…`tail{lines}` (where it will be `every`, 2 × `every`, …
+  seconds later). When the sound stops they fall together, keeping their
+  distance, down to `floor` (−120 without it; at or under the plot's bottom).
+- A tail that still falls keeps the surface drawing (`Runtime::transitioning`);
+  at rest its curves are not evaluated again. An engine's own provider gets the falling levels
+  too when registered with `CurveRegistry::register_ringing`.
+
+### One part going into another's place (`Transition`)
+
+A wrapper whose subtree moves and scales into the box of `into` while `when`
+holds, and back when it does not, with other nodes fading on their own times:
+
+```jsx
+<Frame name="card" x={20} y={20} w={400} h={240} control={{"kind":{"Transition":{"when":{"addr":"ui/mini","at_least":0.5},"into":"…chip…","ms":180,"easing":"ease_out","fade":[{"node":"…chip…","from":0,"to":1,"delay_ms":120,"ms":80},{"node":"…card…","delay_ms":120,"ms":80}]}}}}>
+```
+
+- `delay_ms`, `ms`, `easing`: the move. `stretch`: fill the other's box
+  (otherwise it keeps its proportions, centred in it).
+- `fade`: `from` (1) → `to` (0) of a node's opacity, `ms` long after
+  `delay_ms`. At 0 the node is neither drawn nor pressed. Without `into`, only
+  the fades run: a cross-fade.
+- Turned half-way it goes back from where it is. Away from home the moving
+  part can't be pressed; what stands in its place can. Place the wrapper
+  absolutely, not by an auto layout.
+
+### Keys, menus and the feel of a drag (`interact`)
+
+```jsx
+"interact":{"selectable":true,
+  "keys":[{"key":"b","commands":[{"Set":{"addr":"eq/b{n}_listen","value":1}}],"release":[{"Set":{"addr":"eq/b{n}_listen","value":0}}]}],
+  "fine":{"chord":{"command":true},"scale":0.25},
+  "sweep":{"slow_px":2000,"fast_px":200},
+  "opens":"…menu…"}
+```
+
+- `keys[].release`: run when the key comes up again: something heard, shown or
+  switched only while a key is held. Space and Enter hold a momentary button
+  or a footswitch the same way. Both need a host that sends key-ups
+  (`Runtime::set_key_ups(true)`, then `key_up`); on any other they do nothing,
+  so nothing is ever left on.
+- `fine`: the keys of a fine drag, wheel or arrow key and the share of the
+  travel that counts, instead of Shift and a tenth.
+- `sweep` (knobs): px for a full turn when dragged slowly (`slow_px`, up to
+  `slow` px/ms, 0.05) and quickly (`fast_px`, from `fast` px/ms, 1).
+- `opens`: the `Menu` a press opens under the control. Click it and pick a
+  row, or press, drag onto a row and let go; Space or Enter opens it too. The
+  popover it is on stays up meanwhile.
+- `slop`: px a press moves before it drags; less is a click and changes
+  nothing.
+- `add` (a canvas): `[{"chord":{"option":true},"set":[{"addr":"eq/b{n}_dyn_range","value":-6}]}]`,
+  what else a double-click with those keys held sets on the item it adds.
+- A menu row's `enabled` (a condition): dimmed and not to be picked while it
+  does not hold.
+
+### Small things controls take
+
+- A `Handle` axis's `scale`: `[{"when":{"addr":"eq/b{n}_shape","any_of":[1,2]},"by":0.5}]`,
+  the share of its value it stands at (a shelf's dot at half its gain). Its
+  drag, and an item added under the pointer, follow.
+- A `Curve`'s `samples`: how many points it is drawn with (256). With it every
+  `…freq` input is one of them, so a narrow band is drawn to its tip.
+- A `Plot`'s `to_edges`: a spectrum goes on at its first and last level to the
+  edges of a wider axis.
+- `arc_from`: where a `ValueArc` starts, in the param's units.
+- `peaks.range`: `{"param":"eq/analyser_range","spans":[[-60,0],[-90,0]]}`, the
+  canvas's dB by a choice param, instead of `min` and `max`.
+- `{"CycleBack":{"addr":"…"}}`: a choice's previous option.
+- `{n}` works in the motions of a `Repeat`'s nodes.
+
 ## Motion (animation)
 
 `motion={[…]}` (or one `motion={{…}}`) animates a node. Each motion writes

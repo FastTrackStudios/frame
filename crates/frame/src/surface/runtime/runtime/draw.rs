@@ -10,7 +10,7 @@ use super::Runtime;
 use crate::surface::runtime::visual::ControlState;
 use crate::surface::runtime::visual_ui::{Interaction, ramp};
 
-fn set(id: NodeId, prop: Prop) -> Op {
+pub(super) fn set(id: NodeId, prop: Prop) -> Op {
     Op::Set { id, prop }
 }
 
@@ -21,6 +21,9 @@ impl Runtime {
     pub fn state(&self, id: NodeId, control: &Control, t: f64) -> ControlState {
         let mut s = self.base_state(id, control, t);
         s.ui = self.interaction(id, control, s.position);
+        if matches!(control.kind, ControlKind::Canvas { .. }) {
+            s.trace = self.drawn_trace(id);
+        }
         if let Some(Binding {
             source: Source::Param { addr },
             ..
@@ -62,7 +65,8 @@ impl Runtime {
                         crate::surface::proto::InputSource::Const { value } => {
                             Some(x.to_unit(*value))
                         }
-                        crate::surface::proto::InputSource::Stream { .. } => None,
+                        crate::surface::proto::InputSource::Stream { .. }
+                        | crate::surface::proto::InputSource::Feed { .. } => None,
                     }),
                 _ => None,
             };
@@ -167,6 +171,12 @@ impl Runtime {
                 continue;
             }
             for item in items {
+                let row = NodeId(item.row);
+                if item.enabled.as_ref().is_some_and(|c| !self.holds(c))
+                    && let Some(n) = scene.node(row)
+                {
+                    ops.push(set(row, Prop::Opacity(n.opacity * super::ui::ROW_OFF)));
+                }
                 if let Some(check) = item.check {
                     let on = item.checked.as_ref().is_some_and(|c| self.holds(c));
                     if !on {
@@ -183,6 +193,9 @@ impl Runtime {
             }
         }
         let _ = scene.transact(ops);
+        self.dim_drawing(scene);
+        self.draw_transitions(scene);
+        self.draw_peaks(scene);
         let floating: Vec<NodeId> = up
             .into_iter()
             .chain(self.ui.menus.iter().map(|m| m.node))
@@ -193,6 +206,13 @@ impl Runtime {
             } else {
                 self.lift(scene, id);
             }
+            let opacity = self.popover_opacity(id);
+            if opacity < 1.0
+                && let Some(n) = scene.node(id)
+            {
+                let faded = Prop::Opacity(n.opacity * opacity);
+                let _ = scene.transact([set(id, faded)]);
+            }
         }
     }
 
@@ -202,7 +222,19 @@ impl Runtime {
         let Some((x, y)) = self.floating_origin(id) else {
             return;
         };
-        let anchor = self.popover_anchor(id);
+        // On its way out it stays in the layer of the item it showed.
+        let anchor = self.popover_anchor(id).or_else(|| {
+            let ctx = self.expansion.contexts.get(&id)?;
+            let n = ctx.bound?;
+            let template = self.expansion.templates.get(&ctx.repeat)?;
+            let root = *template.instances.get(&n)?;
+            self.surface.scene.walk(root).into_iter().find(|n| {
+                self.surface
+                    .controls
+                    .get(n)
+                    .is_some_and(|c| matches!(c.kind, ControlKind::Handle { .. }))
+            })
+        });
         // The area: the anchor's parent (a handle's plot), and the layer it
         // is drawn in (a repeat instance) — the panel goes in the area's
         // container, before the first child holding a handle.

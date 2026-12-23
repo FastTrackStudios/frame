@@ -27,6 +27,7 @@ impl Engine for SurfaceEngineClient {
             EngineCall::Invoke { action } => self.invoke(action).await,
             EngineCall::Select { collection, index } => self.select(collection, index).await,
             EngineCall::SetText { addr, text } => self.set_text(addr, text).await,
+            EngineCall::Draw { action, path } => self.draw(action, path).await,
         };
         r.map_err(|e| EngineError(format!("{e:?}")))
     }

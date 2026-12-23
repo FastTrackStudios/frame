@@ -31,6 +31,8 @@ pub struct ControlState {
     pub position: f64,
     /// Neutral at center: arcs grow from the middle.
     pub bipolar: bool,
+    /// Where the value arc starts (0..1), when it says.
+    pub arc_from: Option<f64>,
     /// Formatted value for `Value` slots.
     pub value_text: Option<String>,
     /// Parameter name for `Label` slots.
@@ -118,6 +120,8 @@ pub fn control_ops(
                     if slot.role == SlotRole::Trace {
                         let dot = (node.stroke.weight * 1.2).max(1.5);
                         plot::line_path(&t.points, w, h, t.style, dot)
+                    } else if let Some(other) = &t.other {
+                        plot::between_path(&t.points, other, w, h)
                     } else {
                         plot::area_path(&t.points, w, h, t.style, t.baseline)
                     }
@@ -158,12 +162,9 @@ pub fn control_ops(
                 ));
             }
             SlotRole::ValueArc => {
-                let (from, to) = if state.bipolar {
-                    (0.5, state.position)
-                } else {
-                    (0.0, state.position)
-                };
-                arc_ops(&mut ops, node, sweep, from, to);
+                let start = if state.bipolar { 0.5 } else { 0.0 };
+                let from = state.arc_from.unwrap_or(start);
+                arc_ops(&mut ops, node, sweep, from, state.position);
             }
             SlotRole::ModArc => match state.mod_range {
                 Some((lo, hi)) => arc_ops(&mut ops, node, sweep, lo, hi),
@@ -240,6 +241,8 @@ pub fn control_ops(
                 state.on(),
                 &state.ui,
             ),
+            // Placed with the canvas they are on (`runtime::peaks`).
+            SlotRole::PeakMarker | SlotRole::PeakLabel => {}
             SlotRole::Led => {
                 let on = if ladder && lamps > 0 {
                     let at = (lamp + 1) as f64 / lamps as f64;

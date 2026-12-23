@@ -26,6 +26,8 @@ pub struct Memory {
     /// Text params' values (names), empty until set.
     texts: Arc<Mutex<BTreeMap<ParamAddr, String>>>,
     invoked: Arc<Mutex<Vec<EntryId>>>,
+    /// Paths drawn, with the action each was for.
+    drawn: Arc<Mutex<Vec<(EntryId, Vec<PathPoint>)>>>,
     selected: Arc<Mutex<BTreeMap<EntryId, u32>>>,
     /// Feed options by feed, as last requested.
     requested: Arc<Mutex<BTreeMap<EntryId, FeedOptions>>>,
@@ -47,6 +49,7 @@ impl Memory {
             values: Arc::new(Mutex::new(values)),
             texts: Arc::new(Mutex::new(BTreeMap::new())),
             invoked: Arc::new(Mutex::new(Vec::new())),
+            drawn: Arc::new(Mutex::new(Vec::new())),
             selected: Arc::new(Mutex::new(BTreeMap::new())),
             requested: Arc::new(Mutex::new(BTreeMap::new())),
             changes: PubSub::sliding(256),
@@ -77,6 +80,12 @@ impl Memory {
     #[must_use]
     pub fn invoked(&self) -> Vec<EntryId> {
         lock(&self.invoked).clone()
+    }
+
+    /// Paths drawn so far, oldest first.
+    #[must_use]
+    pub fn drawn(&self) -> Vec<(EntryId, Vec<PathPoint>)> {
+        lock(&self.drawn).clone()
     }
 
     /// Every feed as currently shaped: its catalog entry resolved against
@@ -162,6 +171,14 @@ impl SurfaceEngine for Memory {
                 Ok(())
             }
         }
+    }
+
+    fn draw(&self, action: EntryId, path: Vec<PathPoint>) -> Result<(), SurfaceError> {
+        if self.catalog.action(&action).is_none() {
+            return Err(SurfaceError::UnknownAction(action.0));
+        }
+        lock(&self.drawn).push((action, path));
+        Ok(())
     }
 
     fn invoke(&self, action: EntryId) -> Result<(), SurfaceError> {

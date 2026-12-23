@@ -20,8 +20,7 @@ This is the checklist of everything the Dioxus EQ graph does. The Dioxus graph l
 - 🟡 partial (the reason is given)
 - ❌ not done (the reason is given)
 
-Runtime tests are in `features/surface/surface-kit/tests/eq_graph.rs` (EQ) and
-`features/surface/surface-proto/tests/interact.rs` (validation). They drive the runtime the way a
+Runtime tests are in `crates/frame/tests/interactions`. They drive a face written as markup the way a
 user would.
 
 **Screenshots** (headless player: `frame examples/surfaces/10-eq-graph.frame --script <name> --screenshot out.png`):
@@ -48,7 +47,19 @@ user would.
 | Canvas gestures | `ControlKind::Canvas { x, y, add: AddRule }`, `AddZone`, `Assign` | A double-click on empty space adds an item at the click, mapped through the axes and the zoom. The first matching zone sets the rest (a shape inferred from position). The new item is selected and captured, so it drags straight away. A click clears the selection. Right-click opens its menu (`Command::Add` there). |
 | Modifier-aware handles | `Modifiers::option`, `Chord`, `DragRule { chord, mode, when }`, `DragMode::{Free, XOnly, YOnly, Wheel{per_px}}`, `WheelRule { chord, target, step, when }`, `KeyRule` | Chord clicks are deferred to a release without travel. Cmd/Ctrl becomes a chord rather than a reset when a control has rules. |
 | Conditions, zoom, tint, on/off | `Condition`, `Control::{show_if, zoom, tint}`, slots `On` / `Off` / `Tint`, `ButtonMode::Cycle` | `show_if` hides the node and stops hits on it. `Zoom` sets the y range from a choice param. `Tint` is a colour ramp at a handle's x, a curve's `tint` input or a control's position. |
+| Popovers over time | `Control::presence` (`Presence { hold_ms, ease_ms, enter_delay_ms, fade_in_ms, leave_delay_ms, fade_out_ms, easing }`) | A popover stays put while one of its own controls is dragged and for a while after it was touched, then eases to its anchor. It fades in and out, waits before it comes or goes, and can be caught on its way out. `Runtime::{transitioning, popover_opacity, pointer_left, ui_mark}` tell a host when to draw. |
 | Curves | `eq.response` | Adds 10 shapes (Tilt Shelf, Flat Tilt, All Pass), `b{n}_used`, `b{n}_slope_index` (the wire's 0‥10 slope), `stems` → `b{n}_stem`, and `b{n}_dyn_range` → `b{n}_dyn` |
+| Ranges over time | `Zoom::{ease_ms, easing, grow}` (`Grow { margin }`) | A range eases between spans. A handle dragged past the edge picks the next wider one and keeps its place under the pointer. |
+| Freehand drawing | `Control::draw` (`DrawRule`, `FitRule`), `EngineCall::Draw`, `SurfaceEngine::draw`, `runtime::fit::FitRegistry` | A canvas records a pointer path and draws it live in its `Trace` slots while other parts dim. The finished path goes to an engine action as one edit, or through a named fitter into items (`eq.bands` turns it into EQ bands). An engine may register its own fitter: `Runtime::fits_mut`, `Embed::register_fit`. |
+| Spectrum peaks to grab | `Control::peaks` (`PeakRule`), slots `PeakMarker` / `PeakLabel` | While the pointer rests on a canvas, the peaks of a spectrum feed are found, followed and marked. Dragging a marker adds an item there and drags it. `Runtime::peaks` |
+| Curves over whole feeds | `InputSource::Feed`, `CurveInputs::feeds` | A curve provider can read a feed's whole latest frame, with the band its bins cover. Evaluated once per new frame. |
+| Shared-element transition | `ControlKind::Transition` (`Transition { when, into, delay_ms, ms, easing, stretch, fade }`, `Fade`) | A subtree shrinks or grows into another part's place while a condition holds, and back, with other parts fading on their own times. It can be turned half-way. What is away or faded out is not hit, and popovers anchored in it go down. `Runtime::transition_progress` |
+| Held keys | `KeyRule::release`, `Runtime::{set_key_ups, key_up, release_keys}`, `Runtime::{key_at, key_up_at}` with a `KeyCode` | What a key does when it goes down it undoes when it comes up. Momentary buttons and footswitches are held by Space or Enter. Only on hosts that send key-ups. |
+| The feel of a drag | `Interact::fine` (`Fine { chord, scale }`), `Interact::sweep` (`Sweep`) | Which keys make a drag fine, and by how much. A knob's travel can depend on how fast the hand goes. |
+| Press-drag-release menus | `Interact::opens`, `MenuItem::enabled`, `Runtime::context_release` | A control opens a menu under it on the press. A row is picked with a second click, or by dragging onto it and letting go. The popover it is on stays up meanwhile. Rows can be off. |
+| Handles and curves, finer | `HandleAxis::scale` (`Share`), `Interact::slop`, `Grow::{top, bottom}`, `Control::{samples, to_edges, arc_from}`, `PeakRule::range`, `Command::CycleBack` | A handle can stand at a share of its value (a shelf's dot at half its gain). A press must move a set distance before it drags. A range can grow at an edge inside the plot. Curves take a point count and draw narrow bands to their tip, spectra reach the edges of a wider axis, value arcs start at a value. |
+| A spectrum's tail dying away | Provider `spectrum.decay`, `CurveRegistry::register_ringing` | The runtime keeps a feed's levels and lets each frequency fall at its own rate (a feed of seconds, points from params, or one number). `held` and `tail1`… are lines falling behind the live one, as separate `Curve`s so each has its own opacity. |
+| Filling between two curves | `Control::between` (`CurveRef { provider, inputs, series }`) | A curve's `Area` slots fill up to another curve over the same axes instead of down to the baseline. |
 | Lint and library | `design-lint`, `library_proto::Signature` | Templated controls are validated as item 1, and new kinds get their slot rules. Floating controls are skipped for overlap. The signature covers every item of a repeat, plus rule, command and zoom params. |
 | Headless scripts | `frame --script select-handle \| add-on-canvas \| rename-handle \| marquee \| context-handle` | Scripted input goes through the window mapping. The report JSON includes the selection, the open menus and the editing text. |
 
@@ -70,9 +81,9 @@ user would.
 - ✅ Symmetric dB axis, with nodes pinned at the edges.
 - ✅ Range steps ±3/6/12/18/24/30 [frame-general: `Zoom` on a choice param]. The default is ±12, as signal uses.
 - ✅ Range selector: a cycle button, where a double-click resets it [frame-general: `ButtonMode::Cycle`, `Interact::double_click`].
-- 🟡 The Dioxus selector is a `<select>` dropdown; frame's range control is a cycle button. A dropdown could be built from a `Menu`.
+- 🟡 The Dioxus selector is a `<select>` dropdown; frame's range control is a cycle button. A dropdown is a control that `opens` a `Menu`.
 - ✅ The dB numerals follow the range [readouts with `ValueFormat::labels`].
-- ❌ Auto-range (expanding the range while dragging near the edge). The gesture's unit-space accumulator would jump when the zoom changes mid-drag; this needs a zoom-aware gesture rebase.
+- ✅ Auto-range: with `grow`, dragging a band past the edge widens the range, eased, and the band stays under the pointer [frame-general `Zoom::{ease_ms, grow}`]. The GPU glow behind the traces follows the range at once, not eased.
 
 ## 3. Adding bands
 
@@ -92,8 +103,8 @@ user would.
 - ✅ Empty-area right-click menu with "Add Band Here".
 - 🟡 The Dioxus row reads "Add {Shape}"; frame's shape comes from the zones when you click. A per-point label needs a readout of the would-be shape.
 - ✅ "No free band slots" behaviour: nothing is added.
-- 🟡 Frame shows no disabled row for this.
-- ❌ Alt / Alt+Shift double-click to create a dynamic / spectral band. There are no dynamics modes (see §1).
+- 🟡 Frame shows no disabled row for this. A row can be off by a condition (`MenuItem::enabled`), but no param says that the bands are used up.
+- 🟡 Alt / Alt+Shift double-click to create a dynamic / spectral band. A double-click with a chord can set more on the new band (`Interact::add` [frame-general]). There are no dynamics modes to set (see §1).
 
 ## 4. Band interactions
 
@@ -130,7 +141,7 @@ user would.
 - ✅ Escape clears the selection.
 - ✅ Placement keys m/s/l/r/n and focus f act on the selection [frame-general `KeyRule`].
 - ❌ The `d` delta toggle. There is no global delta param on the graph wire.
-- ❌ `b` / Shift+B sweep. This needs key-up events and a held-state restore, and the runtime has no key-up input yet.
+- 🟡 `b` / Shift+B sweep. A key can now do something while it is held (`KeyRule::release` [frame-general]). The sweep itself needs a solo or listen param to hold, which isn't on the graph wire.
 - ❌ A cursor change. Dioxus has none either.
 
 ## 5. Band panel (Dioxus "popup")
@@ -148,7 +159,7 @@ user would.
 - ✅ FREQ / GAIN / Q / DYN knobs (`knob.soft_pointer`). Dioxus shows these only when handles are passed; signal gets text readouts.
 - ✅ Knob visibility follows the shape: a cut shows SLOPE instead of Q, and shapes without gain hide GAIN and DYN [frame-general `show_if`].
 - ❌ The dynamics row (Static/Dynamic/Spectral modes, ± range, live value). There are no dynamics modes (see §1).
-- ❌ Pinning the panel's x for 2 s after touching it. Frame's panel follows the band; it stays up while hovered.
+- ✅ Pinning the panel's x while it is used and after [frame-general `presence`: the time is the document's]. A docked panel without a `presence` keeps its fixed 2 s hold.
 - ✅ Readout chip above the band: frequency and gain on one line, Q and shape below. Shapes without gain hide the gain.
 - 🟡 The Dioxus chip reads "N dB/oct" for cuts on its second line; frame's chip shows Q there.
 
@@ -189,10 +200,10 @@ user would.
   - pre: grey fill and line
   - post: blue fill and line
   - external / sidechain: orange line
-- ❌ Collision shading. It needs a per-bin comparison of two feeds. A curve provider only takes scalars, so it needs feed-array curve inputs (or the engine publishing a collision feed).
+- ✅ Collision shading, with `collisions`: the region where the post-EQ and sidechain spectra are both loud and close [frame-general feed-array curve inputs, provider `spectrum.collision`].
 - ✅ Per-band curves: filled to 0 dB and stroked in the band colour. Bypassed and unused bands aren't drawn [frame-general `Repeat` + `tint`].
 - ✅ Stems from the node to 0 dB when |response| > 0.1 dB (`eq.response` `stems`).
-- 🟡 Dynamic range: a dashed curve at gain + range. Dioxus fills a ribbon between the two curves and draws a live curve; frame has no between-curves area style and no live-gain feed.
+- ✅ Dynamic range: a dashed curve at gain + range. With `dynamics`, the region between the band and its reach is filled [frame-general `Control::between`] and the band is drawn where its gain is now, from the feed `<ns>/b{n}_live` [`eq.response`'s `b{n}_live_gain`].
 - ✅ Combined curve in gold (#d4a932, 2 px) with a soft under-stroke and a faint fill to 0 dB.
 - ❌ Model response curve. There is no model feed.
 - ✅ Nodes: a 14 px disc tinted by frequency with a white rim, and a resting halo. Hover brightens the halo, and a selected node has a ring in the band colour. A bypassed node is grey #555 with no curve.
