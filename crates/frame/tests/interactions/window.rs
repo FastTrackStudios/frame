@@ -5,7 +5,7 @@ use crate::common::*;
 use frame::document::proto::NodeId;
 use frame::surface::kit::viz::catalog::eq_streams;
 use frame::surface::proto::*;
-use frame::surface::runtime::{EngineCall, Input, Modifiers};
+use frame::surface::runtime::{EngineCall, Input, Key, Modifiers, Surface};
 use uuid::Uuid;
 
 const CURVE: Uuid = id(50);
@@ -277,4 +277,93 @@ fn a_window_that_can_not_be_is_said() {
     for part in ["only a canvas", "`least` is 0"] {
         assert!(said.iter().any(|s| s.contains(part)), "{part}: {said:?}");
     }
+}
+
+/// Bands at 1 kHz and 100 Hz, both selected, then only 500 Hz to 5 kHz shown.
+fn close_up() -> Ui {
+    let mut ui = ui(hands());
+    let ids = [ui.instance("handle 1"), ui.instance("handle 2")];
+    ui.rt.select(&ids);
+    ui.set("ui/low", 500.0);
+    ui.set("ui/high", 5000.0);
+    ui.wait(16.0);
+    ui
+}
+
+#[test]
+fn a_selection_goes_along_outside_the_window_too() {
+    let mut ui = close_up();
+    let (x, y) = ui.middle("handle 1");
+    ui.press(x, y);
+    ui.drag_to(x, y - 20.0, 4);
+    near(ui.real("eq/b1_freq"), 1000.0, 1e-3);
+    near(ui.real("eq/b2_freq"), 100.0, 1e-3);
+    // An octave up, both of them.
+    ui.drag_to(at(&ui, 2000.0), y - 20.0, 8);
+    ui.release();
+    near(ui.real("eq/b1_freq"), 2000.0, 0.1);
+    near(ui.real("eq/b2_freq"), 200.0, 0.1);
+    // As far as the axis goes, and no further.
+    let (x, y) = ui.middle("handle 1");
+    ui.set("eq/b2_freq", 30.0);
+    ui.press(x, y);
+    ui.drag_to(at(&ui, 600.0), y, 8);
+    ui.release();
+    near(ui.real("eq/b2_freq"), 20.0, 1e-3);
+}
+
+#[test]
+fn a_key_moves_what_is_outside_the_window_from_where_it_is() {
+    let mut ui = close_up();
+    let band = ui.instance("handle 2");
+    let gain = ui.real("eq/b2_gain");
+    for (key, higher) in [(Key::Up, false), (Key::Right, true)] {
+        let mods = Modifiers::default();
+        let calls = ui.rt.feed(band, Input::Key { key, mods }, ui.t);
+        ui.echo(calls);
+        let f = ui.real("eq/b2_freq");
+        assert!((99.999..110.0).contains(&f), "{f}");
+        assert_eq!(f > 100.01, higher, "{f}");
+    }
+    assert!(ui.real("eq/b2_gain") > gain);
+}
+
+#[test]
+fn a_wheel_in_a_drag_is_part_of_it() {
+    let mut ui = ui(hands());
+    ui.mods.option = true;
+    ui.press(400.0, 200.0);
+    ui.drag_to(420.0, 180.0, 4);
+    let wide = (ui.real("ui/high") / ui.real("ui/low")).ln();
+    let input = Input::Wheel {
+        notches: 1.0,
+        mods: Modifiers::default(),
+    };
+    let calls = ui.rt.feed(NodeId(PLOT), input, ui.t);
+    ui.echo(calls);
+    assert_eq!(open_gestures(&ui.calls).len(), 2);
+    let closer = (ui.real("ui/high") / ui.real("ui/low")).ln();
+    near(closer, wide * 0.8, 1e-6);
+    // The drag goes on from there.
+    let under = ui.real("ui/low") * ((420.0 / W) * closer).exp();
+    ui.drag_to(440.0, 180.0, 4);
+    near((ui.real("ui/high") / ui.real("ui/low")).ln(), closer, 1e-6);
+    near(at(&ui, under), 440.0, 0.01);
+    ui.release();
+    assert!(open_gestures(&ui.calls).is_empty());
+}
+
+#[test]
+fn a_drag_ends_when_a_new_face_has_no_window() {
+    let mut ui = ui(hands());
+    ui.mods.option = true;
+    ui.press(400.0, 200.0);
+    ui.drag_to(420.0, 180.0, 4);
+    let plain = eq_face(&canvas(), &handle(), &panel(), "");
+    let scene = frame::document::text::parse(&plain, Default::default()).unwrap();
+    ui.rt.swap_surface(Surface::from_scene(scene));
+    ui.wait(16.0);
+    ui.release();
+    ui.wait(50.0);
+    assert!(open_gestures(&ui.calls).is_empty());
 }

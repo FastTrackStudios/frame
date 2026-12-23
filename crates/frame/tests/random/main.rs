@@ -11,11 +11,34 @@ mod common;
 #[path = "mod.rs"]
 mod random;
 
+use std::collections::BTreeSet;
+
 use random::{
-    Hand, Rng, Side as _, moving_catalog, moving_face, moving_hand, parted, report, seeds,
+    Edit, Hand, Op, Rng, Side as _, busy_catalog, busy_face, busy_hand, moving_catalog,
+    moving_face, moving_hand, parted, report, seeds,
 };
 
 side!(this, frame);
+
+/// The gestures the engine was told of and not yet the end of. Each begins
+/// once, changes only while it is open, and says numbers.
+fn follow(open: &mut BTreeSet<String>, edits: Vec<Edit>) -> Option<String> {
+    let mut why = None;
+    for (addr, phase, value) in edits {
+        let fits = match phase {
+            0 => open.insert(addr.clone()),
+            1 => open.contains(&addr),
+            _ => {
+                open.remove(&addr);
+                true
+            }
+        };
+        if !fits || !value.is_finite() {
+            why = Some(format!("{addr}: phase {phase} at {value}, open: {open:?}"));
+        }
+    }
+    why
+}
 
 /// Two runtimes given the same: one makes every frame anew, the other goes on
 /// from its last.
@@ -31,11 +54,20 @@ fn kept(
         let (mut r, mut hand, mut log) = (Rng::new(seed), hand(), Vec::new());
         let mut anew = this::Side::start(faces, &catalog);
         let mut kept = this::Side::start(faces, &catalog);
-        for _ in 0..steps {
-            let op = hand.next(&mut r);
+        let mut open = BTreeSet::new();
+        for step in 0..steps + 2 {
+            // At last all is let go, and what is coalesced comes out.
+            let op = match step.checked_sub(steps) {
+                None => hand.next(&mut r),
+                Some(0) => Op::Up(hand.at.0, hand.at.1),
+                Some(_) => Op::Time(900.0),
+            };
             log.push(op.clone());
-            let (a, b) = (anew.apply(&op).0, kept.apply(&op).0);
+            let ((a, edits), (b, _)) = (anew.apply(&op), kept.apply(&op));
             assert_eq!(a, b, "{}", report(seed, &log, "answered apart"));
+            if let Some(why) = follow(&mut open, edits) {
+                panic!("{}", report(seed, &log, &why));
+            }
             if r.below(3) == 0 {
                 continue;
             }
@@ -54,6 +86,8 @@ fn kept(
                 panic!("{}", report(seed, &log, &why));
             }
         }
+        let why = format!("left open: {open:?}");
+        assert!(open.is_empty(), "{}", report(seed, &log, &why));
     }
 }
 
@@ -68,4 +102,10 @@ fn so_is_a_large_one() {
     let catalog = big_face::catalog();
     let hand = || Hand::of(&catalog, (big_face::W, big_face::H), &[], &[]);
     kept(&[big_face::markup()], &catalog, hand, seeds(1..5), 80);
+}
+
+#[test]
+fn so_is_one_that_is_dragged_every_way_there_is() {
+    let faces: Vec<String> = (0..4).map(busy_face).collect();
+    kept(&faces, &busy_catalog(), busy_hand, seeds(1..81), 160);
 }

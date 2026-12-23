@@ -6,7 +6,7 @@
 //! async glue to a [`SurfaceEngine`](crate::surface::proto::SurfaceEngine) is
 //! [`crate::surface::runtime::sync`].
 
-use std::collections::{BTreeMap, HashMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::hash::{Hash, Hasher};
 use std::sync::{Arc, Mutex};
 
@@ -226,6 +226,8 @@ pub struct Runtime {
     key_ups: bool,
     /// Calls from when no one could be told ([`Self::hand_over`]).
     owed: Vec<EngineCall>,
+    /// The params in a gesture as a notch of the wheel or a key comes in.
+    in_drag: BTreeSet<ParamAddr>,
 }
 
 /// See [`Runtime::ui_mark`].
@@ -297,6 +299,7 @@ impl Runtime {
             tails: None,
             key_ups: false,
             owed: Vec::new(),
+            in_drag: BTreeSet::new(),
         };
         made.list();
         made.fill_shown(&BTreeMap::new());
@@ -985,6 +988,18 @@ impl Runtime {
         Some(axis.to_unit(bound + after + map.shift))
     }
 
+    /// The unit place across of a handle, beyond the part of its axis that is
+    /// shown too.
+    fn handle_across(&self, control: &Control) -> Option<f64> {
+        let ControlKind::Handle { x, x_map, .. } = &control.kind else {
+            return None;
+        };
+        let axis = self.seen_axis(control, &x_map.axis);
+        let u = self.handle_place(x.as_ref(), x_map, &axis)?;
+        let (first, last) = self.beyond_window(control);
+        Some(u.clamp(first, last))
+    }
+
     /// The value a handle's height stands for (engineering units).
     fn height_value(&self, control: &Control) -> Option<f64> {
         match &control.kind {
@@ -1312,33 +1327,35 @@ impl Runtime {
     /// Feed input to one control directly (focused keyboard input, a mapped
     /// hardware footswitch, wheel over a hovered control).
     pub fn feed(&mut self, id: NodeId, input: Input, t: f64) -> Vec<EngineCall> {
-        let held = !self.ui.linked.is_empty();
+        // A notch or a key while a param is dragged is a part of that drag.
+        if matches!(input, Input::Wheel { .. } | Input::Key { .. }) {
+            self.in_drag.clone_from(self.coalescer.open());
+        }
+        let mut calls = Vec::new();
         match input {
-            Input::Down { mods, .. } => self.link(id, ui::chord(mods)),
-            Input::Wheel { mods, .. } | Input::Key { mods, .. } if !held => {
-                self.link(id, ui::chord(mods));
-            }
-            // A reset is of this one alone.
-            Input::DoubleClick if held => {
-                let mut calls = self.unlink(t);
-                calls.extend(self.feed_one(id, input, t));
-                return calls;
-            }
+            // (A reset is of this one alone.)
+            Input::Down { .. } | Input::DoubleClick => calls = self.unlink(id, t),
             _ => {}
         }
-        let mut calls = self.feed_one(id, input, t);
-        if !self.ui.linked.is_empty() {
+        if let Input::Down { mods, .. } | Input::Wheel { mods, .. } | Input::Key { mods, .. } =
+            input
+            && !self.leads(id)
+        {
+            self.link(id, ui::chord(mods));
+        }
+        calls.extend(self.feed_one(id, input, t));
+        if self.leads(id) {
             let drags = self.gestures.get(&id).is_some_and(Gesture::is_active);
             // A press that resets moves this one alone.
-            if matches!(input, Input::Down { .. }) && !drags {
-                self.ui.linked.clear();
+            if drags || !matches!(input, Input::Down { .. }) {
+                self.follow_links(id, t, &mut calls);
             }
-            self.follow_links(t, &mut calls);
-            let over = matches!(input, Input::Up { .. } | Input::Cancel { .. });
-            if over || !held && self.captured != Some(id) {
-                calls.extend(self.unlink(t));
+            // What is not a drag is over at once.
+            if !drags {
+                calls.extend(self.unlink(id, t));
             }
         }
+        self.in_drag.clear();
         calls
     }
 
@@ -1584,6 +1601,11 @@ impl Runtime {
     ) {
         let Source::Param { addr } = &b.source else {
             return;
+        };
+        let phase = if self.in_drag.contains(addr) {
+            EditPhase::Change
+        } else {
+            phase
         };
         let mut value = b.to_target(position);
         // A stepped param lands on its detents: a 3-way switch never sits

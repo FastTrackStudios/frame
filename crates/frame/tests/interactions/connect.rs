@@ -265,3 +265,60 @@ fn a_connection_to_nowhere_is_said() {
         "{said:?}"
     );
 }
+
+/// A control that is a source, turned or pressed, and double-clicked.
+fn worked(kind: ControlKind) -> Ui {
+    let c = Control::new(kind)
+        .bound(Binding::param("fx/drive"))
+        .slot(SlotRole::Needle, LIT)
+        .interacting(Interact {
+            carries: Some(Carry {
+                kind: "source".into(),
+                value: "1".into(),
+            }),
+            double_click: vec![Command::Set {
+                addr: ParamAddr::new("fx/open"),
+                value: 1.0,
+            }],
+            ..Interact::default()
+        });
+    let needle = el("Frame", LIT, "name=\"needle\" w=2 h=6", None, "");
+    let body = el("Frame", KNOB, "name=\"own\" w=40 h=40", Some(&c), &needle);
+    let face = "name=\"face\" w=300 h=200";
+    let markup = page(&el("Frame", id(10), face, None, &body));
+    Ui::new(&markup, catalog())
+}
+
+#[test]
+fn a_double_click_on_a_source_leaves_nothing_pressed() {
+    let momentary = ControlKind::Button {
+        mode: ButtonMode::Momentary,
+    };
+    for kind in [ControlKind::knob(), momentary] {
+        let mut ui = worked(kind.clone());
+        ui.click(20.0, 20.0);
+        ui.press(20.0, 20.0);
+        ui.input(Input::DoubleClick);
+        ui.release();
+        ui.wait(200.0);
+        near(ui.real("fx/open"), 1.0, 1e-9);
+        near(ui.real("fx/drive"), 0.0, 1e-9);
+        let open = open_gestures(&ui.calls);
+        assert!(open.is_empty(), "{kind:?}: {open:?}");
+    }
+}
+
+/// Items numbered up to the last number there is.
+#[test]
+fn the_last_numbers_there_are_do_not_overflow() {
+    let slots = "\"first\":1,\"count\":3";
+    let markup = markup(takes());
+    assert!(markup.contains(slots), "{markup}");
+    let last = format!("\"first\":{},\"count\":3", u32::MAX - 1);
+    let mut ui = Ui::new(&markup.replace(slots, &last), catalog());
+    ui.wait(32.0);
+    ui.press(20.0, 20.0);
+    ui.drag_to(220.0, 20.0, 8);
+    ui.release();
+    assert!(open_gestures(&ui.calls).is_empty());
+}

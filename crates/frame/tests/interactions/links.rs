@@ -2,8 +2,10 @@
 //! the one in the hand.
 
 use crate::common::*;
+use frame::document::proto::NodeId;
 use frame::surface::proto::*;
-use frame::surface::runtime::{Input, Modifiers};
+use frame::surface::runtime::{Input, Key, Modifiers};
+use uuid::Uuid;
 
 fn face(change: impl FnOnce(&mut Interact)) -> Ui {
     let mut h = handle();
@@ -216,5 +218,115 @@ fn links_that_lead_nowhere_are_said() {
     let said = errors(&eq_face(&canvas(), &h, &panel(), ""), &eq_catalog());
     for part in ["linked to itself", "moves it by 0", "eq/none"] {
         assert!(said.iter().any(|s| s.contains(part)), "{part}: {said:?}");
+    }
+}
+
+const LEAD: Uuid = id(40);
+const PEDAL: Uuid = id(42);
+
+/// A knob that takes a param along, which may be a source, and a momentary
+/// button beside it.
+fn lead_and_pedal(carries: bool) -> Ui {
+    let lead = Control::new(ControlKind::knob())
+        .bound(Binding::param("eq/b1_gain"))
+        .slot(SlotRole::Needle, id(41))
+        .interacting(Interact {
+            links: vec![link("eq/b1_dyn_range", 1.0)],
+            carries: carries.then(|| Carry {
+                kind: "source".into(),
+                value: "1".into(),
+            }),
+            ..Interact::default()
+        });
+    let pedal = Control::new(ControlKind::Button {
+        mode: ButtonMode::Momentary,
+    })
+    .bound(Binding::param("eq/b1_on"));
+    let needle = el("Frame", id(41), "name=\"needle\" x=19 w=2 h=6", None, "");
+    let at = "name=\"pedal\" x=100 w=40 h=40";
+    let body = el(
+        "Frame",
+        LEAD,
+        "name=\"lead\" w=40 h=40",
+        Some(&lead),
+        &needle,
+    ) + &el("Frame", PEDAL, at, Some(&pedal), "");
+    let face = "name=\"face\" w=200 h=100";
+    let mut ui = Ui::new(&page(&el("Frame", id(10), face, None, &body)), eq_catalog());
+    ui.set("eq/b1_gain", 0.0);
+    ui.set("eq/b1_dyn_range", 0.0);
+    ui.set("eq/b1_on", 0.0);
+    ui
+}
+
+fn together(ui: &Ui) {
+    let gain = ui.real("eq/b1_gain");
+    assert!(gain > 0.5, "{gain}");
+    near(ui.real("eq/b1_dyn_range"), gain, 1e-6);
+}
+
+#[test]
+fn another_control_pressed_in_a_drag_leaves_its_links() {
+    let mut ui = lead_and_pedal(false);
+    ui.press(20.0, 20.0);
+    ui.drag_to(20.0, 10.0, 4);
+    let (x, y, mods) = (120.0, 20.0, Modifiers::default());
+    for input in [
+        Input::Down {
+            x,
+            y,
+            t: ui.t,
+            mods,
+        },
+        Input::Up { x, y, t: ui.t },
+    ] {
+        let calls = ui.rt.feed(NodeId(PEDAL), input, ui.t);
+        ui.echo(calls);
+        let y = if matches!(input, Input::Up { .. }) {
+            0.0
+        } else {
+            5.0
+        };
+        ui.drag_to(20.0, y, 4);
+        together(&ui);
+    }
+    ui.release();
+    assert!(open_gestures(&ui.calls).is_empty());
+}
+
+#[test]
+fn a_held_key_let_go_in_a_drag_leaves_its_links() {
+    let mut ui = lead_and_pedal(false);
+    ui.rt.set_key_ups(true);
+    ui.click(120.0, 20.0);
+    assert!(ui.key(Key::Space));
+    near(ui.real("eq/b1_on"), 1.0, 1e-9);
+    ui.press(20.0, 20.0);
+    ui.drag_to(20.0, 10.0, 4);
+    let calls = ui.rt.key_up(Key::Space, ui.t);
+    ui.echo(calls);
+    near(ui.real("eq/b1_on"), 0.0, 1e-9);
+    ui.drag_to(20.0, 0.0, 4);
+    together(&ui);
+    ui.release();
+    assert!(open_gestures(&ui.calls).is_empty());
+}
+
+#[test]
+fn a_key_on_a_pressed_source_is_over_at_once() {
+    for away in [false, true] {
+        let mut ui = lead_and_pedal(true);
+        ui.press(20.0, 20.0);
+        for _ in 0..8 {
+            assert!(ui.key(Key::Up));
+        }
+        together(&ui);
+        assert!(open_gestures(&ui.calls).is_empty());
+        if away {
+            ui.drag_to(20.0, 80.0, 4);
+        }
+        ui.release();
+        ui.wait(200.0);
+        assert!(open_gestures(&ui.calls).is_empty());
     }
 }

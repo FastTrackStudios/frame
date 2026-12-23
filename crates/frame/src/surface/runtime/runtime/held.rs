@@ -73,10 +73,16 @@ impl Runtime {
         }
     }
 
+    /// What `id` holds of the feed it reads now.
+    fn held_of(&self, id: NodeId, control: &Control) -> Option<&Held> {
+        let held = self.held.get(&id)?;
+        (self.tap(control)?.stream == held.from).then_some(held)
+    }
+
     /// What `id` holds at `t`, in the feed's units.
     pub(super) fn held_value(&self, id: NodeId, control: &Control, t: f64) -> Option<f64> {
         let rule = control.hold.as_ref()?;
-        Some(self.held.get(&id)?.value(rule, t))
+        Some(self.held_of(id, control)?.value(rule, t))
     }
 
     /// Start again from what is read next.
@@ -86,11 +92,13 @@ impl Runtime {
 
     /// Whether something held is on its way down.
     pub(super) fn held_falling(&self) -> bool {
-        self.held.iter().any(|(id, h)| {
+        self.held.keys().any(|id| {
+            let falling = |c: &Control| {
+                let (rule, h) = (c.hold.as_ref()?, self.held_of(*id, c)?);
+                Some(rule.fall > 0.0 && !rule.beyond(h.latest, h.fallen(rule, self.now())))
+            };
             let control = self.surface.controls.get(id);
-            control.and_then(|c| c.hold.as_ref()).is_some_and(|rule| {
-                rule.fall > 0.0 && !rule.beyond(h.latest, h.fallen(rule, self.now()))
-            })
+            control.and_then(falling).unwrap_or(false)
         })
     }
 }

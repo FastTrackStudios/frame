@@ -117,9 +117,8 @@ pub(crate) struct Ui {
     pub marquee: Option<Marquee>,
     /// Unit points of every handle a group drag moves, at its start.
     pub group: Option<GroupDrag>,
-    /// Where the control in the hand was when it was pressed (`None`: where
-    /// it is laid out).
-    pub pressed_at: Option<(NodeId, Option<crate::document::proto::Transform>)>,
+    /// Where the control in the hand was when it was pressed.
+    pub pressed_at: Option<super::placed::Pressed>,
     /// Params that go along with the drag.
     pub linked: Vec<super::linked::Linked>,
     /// A handle dragged out of its area (let go there, its item goes).
@@ -774,7 +773,7 @@ impl Runtime {
                         .is_some_and(|b| {
                             let (x, y) = (x - dx, y - dy);
                             let at = self
-                                .place_now(id, &moved)
+                                .place_now(id, &moved, false)
                                 .map_or((x, y), |t| super::apply(&t, x, y));
                             inside(&b, at.0, at.1)
                         })
@@ -995,7 +994,7 @@ impl Runtime {
             let control = rt.surface.controls.get(id)?;
             control.binding.clone()
         };
-        let drawn = self.histories.keys();
+        let drawn = self.histories.keys().chain(self.held.keys());
         let drawn: Vec<_> = drawn.map(|id| (*id, bound(self, id))).collect();
         if bind_context(&mut self.surface, &mut self.expansion, root, n) {
             for id in self.surface.scene.walk(root) {
@@ -1003,10 +1002,12 @@ impl Runtime {
                     self.gestures.insert(id, Gesture::of(c));
                 }
             }
-            // What a history has drawn of another item is not this one's.
+            // What a history has drawn of another item, or a reading holds
+            // of it, is not this one's.
             for (id, was) in drawn {
                 if bound(self, &id) != was {
                     self.histories.remove(&id);
+                    self.restart(id);
                 }
             }
             // Its meters, histories and tails hear other feeds now.
@@ -1435,7 +1436,8 @@ impl Runtime {
                         let c = self.surface.controls.get(&s)?;
                         let (u, v) = self.handle_uv(c)?;
                         let start = Start {
-                            uv: (u.unwrap_or(0.5), v.unwrap_or(0.5)),
+                            // (What is outside the window goes along there.)
+                            uv: (self.handle_across(c).or(u).unwrap_or(0.5), v.unwrap_or(0.5)),
                             height: self.height_value(c),
                         };
                         Some((s, start))
@@ -1594,7 +1596,7 @@ impl Runtime {
             let inside_now = match input {
                 Input::Up { x, y, .. } => {
                     let (dx, dy) = self.displacement(id);
-                    self.hit_box(id).is_none_or(|b| inside(&b, x - dx, y - dy))
+                    self.is_on(id, x - dx, y - dy)
                 }
                 _ => false,
             };
@@ -1629,6 +1631,12 @@ impl Runtime {
         let Some(control) = self.surface.controls.get(&id).cloned() else {
             return Vec::new();
         };
+        // What is still only a press on a source is not one of it any more.
+        let runs = control.interact.as_ref();
+        let runs = runs.is_some_and(|i| !i.double_click.is_empty());
+        if runs || matches!(control.kind, ControlKind::Canvas { .. }) {
+            self.ui.carry = None;
+        }
         if let ControlKind::Canvas { .. } = control.kind {
             if let Some(calls) = self.whole_window(id, t) {
                 return calls;
@@ -1810,6 +1818,14 @@ impl Runtime {
             let from = start.map_or(uv, |s| s.uv);
             // Held by the pointer where the range is now.
             let nv = held.map_or(nv, |v| v.clamp(0.0, 1.0));
+            // A key moves what is outside the window from where it is.
+            let nu = match self.handle_across(control) {
+                Some(u) if matches!(input, Input::Key { .. }) && u != uv.0 => {
+                    let (first, last) = self.beyond_window(control);
+                    (u + nu - uv.0).clamp(first, last)
+                }
+                _ => nu,
+            };
             let (nu, nv) = match mode {
                 DragMode::Free => (nu, nv),
                 DragMode::XOnly => (nu, uv.1),
@@ -1874,8 +1890,9 @@ impl Runtime {
                         continue;
                     }
                     if let Some(oc) = self.surface.controls.get(&other).cloned() {
+                        let (first, last) = self.beyond_window(&oc);
                         let out = Output::SetXy {
-                            x: (su + du).clamp(0.0, 1.0),
+                            x: (su + du).clamp(first, last),
                             // Past the edge of what is shown, it still
                             // keeps its proportion.
                             y: ratio

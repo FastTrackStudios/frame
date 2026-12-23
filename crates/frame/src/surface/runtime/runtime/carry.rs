@@ -130,7 +130,7 @@ impl Runtime {
             return;
         };
         // Connected already: once is enough.
-        let there = (tpl.first..tpl.first + tpl.count).any(|n| {
+        let there = (tpl.first..tpl.first.saturating_add(tpl.count)).any(|n| {
             self.item_used(template, n)
                 && rule.set.iter().map(|g| given(g, n)).all(|a| {
                     let now = self.real(&a.addr);

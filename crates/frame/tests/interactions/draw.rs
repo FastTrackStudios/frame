@@ -436,3 +436,18 @@ fn a_canvas_without_height_is_an_error_and_fits_nothing() {
     };
     assert_eq!(fit(backwards, db(12.0), &path), 0);
 }
+
+/// Bands numbered up to the last number there is.
+#[test]
+fn the_last_numbers_there_are_do_not_overflow() {
+    let bands = "\"first\":1,\"count\":4";
+    let markup = markup(to_bands());
+    assert!(markup.contains(bands), "{markup}");
+    let last = format!("\"first\":{},\"count\":4", u32::MAX - 1);
+    let mut ui = Ui::new(&markup.replace(bands, &last), catalog());
+    ui.set("eq/drawing", 1.0);
+    ui.press(100.0, 150.0);
+    ui.drag_to(500.0, 80.0, 20);
+    ui.release();
+    assert!(!ui.rt.is_drawing());
+}

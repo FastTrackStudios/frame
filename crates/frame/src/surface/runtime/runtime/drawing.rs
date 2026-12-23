@@ -224,7 +224,7 @@ impl Runtime {
         let Some(tpl) = self.expansion.templates.get(&template).cloned() else {
             return;
         };
-        let used: Vec<(NodeId, u32)> = (tpl.first..tpl.first + tpl.count)
+        let used: Vec<(NodeId, u32)> = (tpl.first..tpl.first.saturating_add(tpl.count))
             .filter(|n| self.item_used(template, *n))
             .map(|n| (template, n))
             .collect();
@@ -316,7 +316,8 @@ impl Runtime {
         calls: &mut Vec<EngineCall>,
     ) -> Option<u32> {
         let tpl = self.expansion.templates.get(&template)?.clone();
-        let n = (tpl.first..tpl.first + tpl.count).find(|n| !self.item_used(template, *n))?;
+        let n = (tpl.first..tpl.first.saturating_add(tpl.count))
+            .find(|n| !self.item_used(template, *n))?;
         if let Some(prefix) = tpl.family_prefix(n) {
             let family: Vec<(ParamAddr, f64, bool)> = self
                 .catalog

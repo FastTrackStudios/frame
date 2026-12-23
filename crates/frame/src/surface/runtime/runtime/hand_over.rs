@@ -34,7 +34,8 @@ impl Runtime {
     fn same_in(&self, next: &Self, id: &NodeId) -> bool {
         let of = |rt: &Self| {
             let c = rt.surface.controls.get(id)?;
-            Some((c.kind.clone(), c.binding.clone(), c.y_binding.clone()))
+            let bound = (c.binding.clone(), c.y_binding.clone());
+            Some((c.kind.clone(), bound, c.window.clone()))
         };
         of(self).is_some_and(|c| of(next) == Some(c))
     }

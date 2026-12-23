@@ -21,6 +21,8 @@ pub(crate) struct WindowDrag {
     from: (f64, f64),
     /// The window when it began, as shares of the axis.
     at: (f64, f64),
+    /// The window before the drag: where it goes back to.
+    before: (f64, f64),
     /// The share of the axis that was under the pointer.
     hold: f64,
 }
@@ -78,6 +80,24 @@ impl Runtime {
         let lo = self.real(&w.low)?.clamp(first, last);
         let hi = self.real(&w.high)?.clamp(first, last);
         (hi > lo).then_some((lo, hi))
+    }
+
+    /// The ends of a handle's whole axis, as unit places on the part shown.
+    pub(super) fn beyond_window(&self, control: &Control) -> (f64, f64) {
+        let ControlKind::Handle { x_map, .. } = &control.kind else {
+            return (0.0, 1.0);
+        };
+        let window = control.window.as_ref();
+        if window
+            .and_then(|w| self.window_ends(w, &x_map.axis))
+            .is_none()
+        {
+            return (0.0, 1.0);
+        }
+        let seen = self.seen_axis(control, &x_map.axis);
+        ends(&x_map.axis).map_or((0.0, 1.0), |(first, last)| {
+            (seen.to_unit(first).min(0.0), seen.to_unit(last).max(1.0))
+        })
     }
 
     /// Whether a handle stands outside the part of its axis that is shown.
@@ -171,7 +191,30 @@ impl Runtime {
         };
         let mut calls = Vec::new();
         self.set_window(canvas, to, EditPhase::End, t, &mut calls);
+        // A drag of the same window goes on from here.
+        let dragged = self
+            .ui
+            .window
+            .filter(|d| self.same_window(d.canvas, canvas));
+        if let Some(d) = dragged
+            && let Some((_, _, at)) = self.window_of(d.canvas)
+        {
+            let from = self.ui.pointer.unwrap_or(d.from);
+            let u = self.across(d.canvas, from);
+            self.ui.window = Some(WindowDrag {
+                from,
+                at,
+                hold: at.0 + (at.1 - at.0) * u,
+                ..d
+            });
+        }
         Some(calls)
+    }
+
+    /// Whether two canvases show the same window.
+    fn same_window(&self, a: NodeId, b: NodeId) -> bool {
+        let of = |id| self.window_of(id).map(|(w, _, _)| (&w.low, &w.high));
+        a == b || of(a).is_some_and(|w| of(b) == Some(w))
     }
 
     /// The unit place across `canvas` of a point on the page.
@@ -201,6 +244,7 @@ impl Runtime {
             canvas,
             from: (x, y),
             at,
+            before: at,
             hold: at.0 + (at.1 - at.0) * u,
         });
         self.set_window(canvas, at, EditPhase::Begin, t, calls);
@@ -235,7 +279,7 @@ impl Runtime {
         let mut calls = Vec::new();
         let now = self.window_of(d.canvas).map(|(_, _, at)| at);
         let to = match input {
-            Input::Cancel { .. } => d.at,
+            Input::Cancel { .. } => d.before,
             _ => now.unwrap_or(d.at),
         };
         self.set_window(d.canvas, to, EditPhase::End, t, &mut calls);

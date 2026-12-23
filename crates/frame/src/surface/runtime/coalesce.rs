@@ -3,7 +3,7 @@
 //! the interval collapse to the latest; gesture begin/end are never dropped
 //! and always flush, so the engine always ends on the exact final value.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use crate::surface::proto::{EditPhase, ParamAddr};
 
@@ -19,6 +19,7 @@ pub struct Coalescer {
     interval_ms: f64,
     pending: BTreeMap<ParamAddr, f64>,
     last_sent: BTreeMap<ParamAddr, f64>,
+    open: BTreeSet<ParamAddr>,
 }
 
 impl Default for Coalescer {
@@ -34,13 +35,25 @@ impl Coalescer {
             interval_ms,
             pending: BTreeMap::new(),
             last_sent: BTreeMap::new(),
+            open: BTreeSet::new(),
         }
+    }
+
+    /// The params whose gesture has begun and not ended.
+    #[must_use]
+    pub fn open(&self) -> &BTreeSet<ParamAddr> {
+        &self.open
     }
 
     /// Queue an edit at time `t` (ms); returns what to send now.
     pub fn push(&mut self, addr: ParamAddr, value: f64, phase: EditPhase, t: f64) -> Vec<Edit> {
         match phase {
             EditPhase::Begin | EditPhase::End => {
+                if phase == EditPhase::Begin {
+                    self.open.insert(addr.clone());
+                } else {
+                    self.open.remove(&addr);
+                }
                 self.pending.remove(&addr);
                 self.last_sent.insert(addr.clone(), t);
                 vec![Edit { addr, value, phase }]

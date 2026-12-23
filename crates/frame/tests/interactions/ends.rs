@@ -202,3 +202,31 @@ fn a_provider_replaced_draws_at_once() {
     ui.rt.curves_mut().register("test.level", flat(-50.0));
     assert_ne!(path(&ui), before);
 }
+
+/// The wheel over a knob of a param that a handle is dragging.
+#[test]
+fn a_notch_in_a_drag_does_not_end_it() {
+    let gain = Control::new(ControlKind::knob())
+        .bound(Binding::param("eq/b1_gain"))
+        .slot(SlotRole::Needle, id(141));
+    let needle = el("Frame", id(141), "name=\"needle\" w=2 h=6", None, "");
+    let look = "name=\"gain\" x=10 y=10 w=40 h=40";
+    let knob = el("Frame", id(140), look, Some(&gain), &needle);
+    let markup = eq_face(&canvas(), &handle(), &panel(), &knob);
+    let mut ui = Ui::new(&markup, eq_catalog());
+    ui.band(1, 300.0, 3.0);
+    ui.wait(16.0);
+    let (x, y) = ui.middle("handle 1");
+    ui.press(x, y);
+    ui.drag_to(x, y - 10.0, 4);
+    let begun = open_gestures(&ui.calls);
+    let (gain, notches) = (ui.real("eq/b1_gain"), 1.0);
+    let mods = Modifiers::default();
+    let knob = ui.instance("gain");
+    let calls = ui.rt.feed(knob, Input::Wheel { notches, mods }, ui.t);
+    ui.echo(calls);
+    assert!(ui.real("eq/b1_gain") > gain);
+    assert_eq!(open_gestures(&ui.calls), begun);
+    ui.release();
+    assert_eq!(open_gestures(&ui.calls), NONE);
+}

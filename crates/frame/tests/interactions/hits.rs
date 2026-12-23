@@ -193,3 +193,97 @@ fn a_handle_in_a_floating_panel_is_caught_where_it_stands() {
     near(ui.real("fx/a"), 0.25, 0.01);
     near(ui.real("fx/b"), 0.75, 0.01);
 }
+
+const OWN: Uuid = id(130);
+
+/// A control 40 square at (100, 100) that `motion` turns or grows itself.
+fn alone(control: &Control, motion: &str) -> Ui {
+    let needle = el("Frame", id(112), "name=\"needle\" x=19 w=2 h=6", None, "");
+    let body = el(
+        "Frame",
+        OWN,
+        &format!("name=\"own\" x=100 y=100 w=40 h=40 motion={{{motion}}}"),
+        Some(control),
+        &needle,
+    );
+    let face = "name=\"face\" w=600 h=400";
+    let markup = page(&el("Frame", id(10), face, None, &body));
+    assert_eq!(errors(&markup, &catalog()), Vec::<String>::new());
+    let mut ui = Ui::new(&markup, catalog());
+    ui.set("ui/out", 0.0);
+    ui.set("fx/a", 0.5);
+    settle(&mut ui);
+    ui
+}
+
+#[test]
+fn a_control_that_turns_or_grows_itself() {
+    let toggle = Control::new(ControlKind::Button {
+        mode: ButtonMode::Toggle,
+    })
+    .bound(Binding::param("fx/b"));
+    // Half round about its middle it covers what it did; an eighth, its
+    // corners reach out and its old corners are bare; twice the size, all of
+    // it is more.
+    for (motion, corner, beside) in [
+        ("\"rotate\",\"input\":\"norm(ui/out) * 180\"", true, false),
+        ("\"rotate\",\"input\":\"norm(ui/out) * 45\"", false, true),
+        ("\"scale\",\"input\":\"1 + norm(ui/out)\"", true, true),
+    ] {
+        let mut ui = alone(&toggle, &format!("{{\"target\":{motion},\"to\":1}}"));
+        ui.set("ui/out", 1.0);
+        settle(&mut ui);
+        let on = |x, y| ui.rt.hit(x, y) == Some(NodeId(OWN));
+        assert!(on(120.0, 120.0), "{motion}");
+        assert_eq!(on(103.0, 103.0), corner, "{motion}");
+        assert_eq!(on(120.0, 95.0), beside, "{motion}");
+        assert!(!on(165.0, 165.0), "{motion}");
+    }
+}
+
+/// Its value turns the knob; the drag still goes up and down the page.
+#[test]
+fn a_drag_does_not_turn_with_its_knob() {
+    let knob = Control::new(ControlKind::knob())
+        .bound(Binding::param("fx/a"))
+        .slot(SlotRole::Needle, id(112));
+    let by = |motion: &str| {
+        let mut ui = alone(&knob, motion);
+        ui.press(120.0, 120.0);
+        ui.drag_to(120.0, 90.0, 5);
+        ui.release();
+        ui.real("fx/a")
+    };
+    let still = by("{\"target\":\"x\",\"input\":\"0\",\"to\":1}");
+    assert!(still > 0.55, "{still}");
+    let turned = by("{\"target\":\"rotate\",\"input\":\"norm(fx/a) * 360\",\"to\":1}");
+    near(turned, still, 1e-9);
+}
+
+/// A click is let go on the control as it is seen, too.
+#[test]
+fn a_click_on_what_has_moved_runs() {
+    let set = Control::new(ControlKind::Button {
+        mode: ButtonMode::Trigger,
+    })
+    .interacting(Interact {
+        press: vec![Command::Set {
+            addr: ParamAddr::new("fx/b"),
+            value: 1.0,
+        }],
+        ..Interact::default()
+    });
+    let mut ui = alone(
+        &set,
+        "{\"target\":\"x\",\"input\":\"norm(ui/out)\",\"to\":300}",
+    );
+    ui.set("fx/b", 0.0);
+    ui.set("ui/out", 1.0);
+    settle(&mut ui);
+    ui.press(420.0, 120.0);
+    ui.drag_to(480.0, 120.0, 4);
+    ui.release();
+    near(ui.real("fx/b"), 0.0, 1e-9);
+    ui.click(420.0, 120.0);
+    near(ui.real("fx/b"), 1.0, 1e-9);
+}

@@ -10,6 +10,8 @@ use super::{EngineCall, Runtime};
 /// One link, from the start of what moves it.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct Linked {
+    /// The control in the hand (or turned) that it goes along with.
+    hand: NodeId,
     leads: ParamAddr,
     from: f64,
     follows: ParamAddr,
@@ -21,15 +23,21 @@ pub(crate) struct Linked {
 }
 
 impl Runtime {
-    /// Take up the links of `id`, and of what is dragged with it.
+    /// Whether anything goes along with `id` now.
+    pub(super) fn leads(&self, id: NodeId) -> bool {
+        self.ui.linked.iter().any(|l| l.hand == id)
+    }
+
+    /// Take up the links of `id`, and of what is dragged with it, beside
+    /// those of other controls that are held (a footswitch, a key).
     pub(super) fn link(&mut self, id: NodeId, held: Chord) {
-        self.ui.linked.clear();
         let mut ids = vec![id];
         if let Some((_, starts)) = &self.ui.group {
             ids.extend(starts.keys().filter(|k| **k != id));
         }
         let controls = || ids.iter().filter_map(|i| self.surface.controls.get(i));
         let leads: Vec<&ParamAddr> = controls().filter_map(|c| c.leading_param()).collect();
+        let others = &self.ui.linked;
         let mut out: Vec<Linked> = Vec::new();
         for c in controls() {
             let (Some(i), Some(own)) = (&c.interact, c.leading_param()) else {
@@ -41,11 +49,15 @@ impl Runtime {
                     || l.when.as_ref().is_some_and(|w| !self.holds(w))
                     || leads.contains(&&l.target)
                     || out.iter().any(|o| o.follows == l.target)
+                    || others
+                        .iter()
+                        .any(|o| o.follows == l.target || o.leads == l.target)
                 {
                     continue;
                 }
                 if let (Some(from), Some(start)) = (self.real(own), self.real(&l.target)) {
                     out.push(Linked {
+                        hand: id,
                         leads: own.clone(),
                         from,
                         follows: l.target.clone(),
@@ -57,13 +69,13 @@ impl Runtime {
                 }
             }
         }
-        self.ui.linked = out;
+        self.ui.linked.extend(out);
     }
 
-    /// Bring what is linked to where the leading values are now.
-    pub(super) fn follow_links(&mut self, t: f64, calls: &mut Vec<EngineCall>) {
+    /// Bring what goes along with `id` to where the leading values are now.
+    pub(super) fn follow_links(&mut self, id: NodeId, t: f64, calls: &mut Vec<EngineCall>) {
         let mut linked = std::mem::take(&mut self.ui.linked);
-        for l in &mut linked {
+        for l in linked.iter_mut().filter(|l| l.hand == id) {
             let Some(now) = self.real(&l.leads).filter(|v| *v != l.at) else {
                 continue;
             };
@@ -78,10 +90,13 @@ impl Runtime {
         self.ui.linked = linked;
     }
 
-    /// Let go of what is linked, where it is.
-    pub(super) fn unlink(&mut self, t: f64) -> Vec<EngineCall> {
+    /// Let go of what goes along with `id`, where it is.
+    pub(super) fn unlink(&mut self, id: NodeId, t: f64) -> Vec<EngineCall> {
         let mut calls = Vec::new();
-        for l in std::mem::take(&mut self.ui.linked) {
+        let linked = std::mem::take(&mut self.ui.linked);
+        let (over, rest): (Vec<_>, Vec<_>) = linked.into_iter().partition(|l| l.hand == id);
+        self.ui.linked = rest;
+        for l in over {
             if l.begun
                 && let Some(now) = self.real(&l.follows)
             {
