@@ -969,6 +969,8 @@ impl Runtime {
                 .iter()
                 .filter(|(_, c)| c.repeat == template)
                 .map(|(r, _)| *r)
+                // An open menu is of what it was opened on.
+                .filter(|r| self.ui.menus.iter().all(|m| m.node != *r))
                 .collect();
             for root in roots {
                 self.rebind(root, n);
@@ -1831,7 +1833,14 @@ impl Runtime {
                     .and_then(|s| s.height)
                     .filter(|h| scales && h.abs() > 1e-6)
                     .and_then(|h| Some(self.height_value(control)? / h));
-                for (other, Start { uv: (su, sv), height }) in starts {
+                for (
+                    other,
+                    Start {
+                        uv: (su, sv),
+                        height,
+                    },
+                ) in starts
+                {
                     if other == id {
                         continue;
                     }
@@ -2173,6 +2182,7 @@ impl Runtime {
             return Vec::new();
         }
         let commands = item.commands.clone();
+        let others = m.item.map_or_else(Vec::new, |i| self.selected_with(i));
         // Commands resolve against the item (already bound for context
         // menus: resolve once more is harmless).
         let point = self.ui.menus.first().and_then(|m| m.point);
@@ -2182,11 +2192,92 @@ impl Runtime {
                 point,
                 ..saved[0].clone()
             }];
-            self.run(&commands, m.item, None, t)
+            let mut calls = self.run(&commands, m.item, None, t);
+            if item.each {
+                let written = self.as_written(m.node, row).unwrap_or(commands);
+                calls.extend(self.run_for_rest(&written, m.item, &others, t));
+            }
+            calls
         };
         self.ui.menus.clear();
         self.update_active();
         calls
+    }
+
+    /// The commands of row `row` as the document has them, for any item: a
+    /// menu's own name the item it is open on.
+    fn as_written(&self, menu: NodeId, row: usize) -> Option<Vec<Command>> {
+        let ex = &self.expansion;
+        let control = ex
+            .contexts
+            .values()
+            .find_map(|c| c.controls.get(&menu))
+            .or_else(|| {
+                let (_, template, n) = ex.owner.get(&menu)?;
+                let mut controls = ex.templates.get(template)?.controls.iter();
+                controls
+                    .find(|(id, _)| instance_id(**id, *n) == menu)
+                    .map(|(_, c)| c)
+            })?;
+        let ControlKind::Menu { items, .. } = &control.kind else {
+            return None;
+        };
+        items.get(row).map(|i| i.commands.clone())
+    }
+
+    /// The other selected items of `item`'s repeat, if it is selected too.
+    fn selected_with(&self, item: (NodeId, u32)) -> Vec<(NodeId, u32)> {
+        let mut out: Vec<(NodeId, u32)> = Vec::new();
+        for i in self.ui.selected.iter().filter_map(|s| self.item_of(*s)) {
+            if i.0 == item.0 && !out.contains(&i) {
+                out.push(i);
+            }
+        }
+        let among = out.contains(&item);
+        out.retain(|i| among && *i != item);
+        out
+    }
+
+    /// What `item` was just given, for `others` too.
+    fn run_for_rest(
+        &mut self,
+        commands: &[Command],
+        item: Option<(NodeId, u32)>,
+        others: &[(NodeId, u32)],
+        t: f64,
+    ) -> Vec<EngineCall> {
+        let Some((_, n)) = item else {
+            return Vec::new();
+        };
+        // A toggle or a choice lands where it did on the first.
+        let same: Vec<Command> = commands
+            .iter()
+            .filter_map(|c| match c {
+                Command::Toggle { addr }
+                | Command::Cycle { addr }
+                | Command::CycleBack { addr } => {
+                    let first = ParamAddr::new(crate::surface::proto::substitute(&addr.0, n));
+                    Some(Command::Set {
+                        addr: addr.clone(),
+                        value: self.real(&first)?,
+                    })
+                }
+                // There is one of these, whatever it was opened on.
+                Command::Invoke { .. } | Command::Edit { .. } | Command::Add => None,
+                other => Some(other.clone()),
+            })
+            // What names no item was done once.
+            .filter(|c| match c {
+                Command::Set { addr, .. } | Command::Invert { addr } | Command::Reset { addr } => {
+                    addr.0.contains(crate::surface::proto::INDEX)
+                }
+                _ => true,
+            })
+            .collect();
+        others
+            .iter()
+            .flat_map(|o| self.run(&same, Some(*o), None, t))
+            .collect()
     }
 
     fn menu_key(&mut self, key: Key, t: f64) -> Vec<EngineCall> {

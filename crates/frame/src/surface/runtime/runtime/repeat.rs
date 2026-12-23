@@ -44,7 +44,7 @@ pub struct Template {
     pub instances: BTreeMap<u32, NodeId>,
     /// The template's nodes, itself first, and their controls as authored.
     nodes: Vec<NodeId>,
-    controls: BTreeMap<NodeId, Control>,
+    pub(super) controls: BTreeMap<NodeId, Control>,
     /// Items with nothing in them yet.
     pub(super) empty: BTreeSet<u32>,
     /// It holds a handle.

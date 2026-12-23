@@ -456,6 +456,9 @@ holds, and back when it does not, with other nodes fading on their own times:
   handles dragged along bring their own links. A reset leaves them alone.
 - `add` (a canvas): `[{"chord":{"option":true},"set":[{"addr":"eq/b{n}_dyn_range","value":-6}]}]`,
   what else a double-click with those keys held sets on the item it adds.
+- A menu row's `each: true`: opened on an item that is selected, it runs for
+  every selected one. A toggle or a choice puts them all where it puts the one
+  it was opened on; `Remove` takes all of them away.
 - A menu row's `enabled` (a condition): dimmed and not to be picked while it
   does not hold.
 

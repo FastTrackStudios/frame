@@ -636,6 +636,12 @@ pub struct MenuItem {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[facet(default)]
     pub enabled: Option<Condition>,
+    /// Opened on an item that is selected, it runs for every selected one: a
+    /// toggle or a choice puts them all where it puts the one it was opened
+    /// on, `Remove` takes all of them away.
+    #[serde(default)]
+    #[facet(default)]
+    pub each: bool,
 }
 
 impl MenuItem {
@@ -649,7 +655,15 @@ impl MenuItem {
             check: None,
             submenu: None,
             enabled: None,
+            each: false,
         }
+    }
+
+    /// This row, run for every selected item.
+    #[must_use]
+    pub fn for_each(mut self) -> Self {
+        self.each = true;
+        self
     }
 
     #[must_use]

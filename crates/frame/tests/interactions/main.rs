@@ -9,6 +9,7 @@ mod feeds;
 mod hands;
 mod items;
 mod links;
+mod menus;
 mod peaks;
 mod places;
 mod popover;
