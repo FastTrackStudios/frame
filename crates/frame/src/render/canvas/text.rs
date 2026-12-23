@@ -254,12 +254,35 @@ impl Font {
     /// [`Font::fit`], kept by the width to a quarter pixel: a name drawn
     /// again at its width (every frame) is cut once.
     #[must_use]
-    pub fn fit_cached(&self, spec: &FontSpec, text: &str, size: f64, spacing: f64, max: f64, how: crate::document::proto::TextTruncate) -> Arc<str> {
-        let key = (text.to_owned(), Self::face_key(spec), size.to_bits(), spacing.to_bits(), ((max * 4.0).round() as i64) as u64, how as u8);
-        if let Some(hit) = self.fits.lock().ok().and_then(|fits| fits.get(&key).cloned()) {
+    pub fn fit_cached(
+        &self,
+        spec: &FontSpec,
+        text: &str,
+        size: f64,
+        spacing: f64,
+        max: f64,
+        how: crate::document::proto::TextTruncate,
+    ) -> Arc<str> {
+        let key = (
+            text.to_owned(),
+            Self::face_key(spec),
+            size.to_bits(),
+            spacing.to_bits(),
+            ((max * 4.0).round() as i64) as u64,
+            how as u8,
+        );
+        if let Some(hit) = self
+            .fits
+            .lock()
+            .ok()
+            .and_then(|fits| fits.get(&key).cloned())
+        {
             return hit;
         }
-        let cut: Arc<str> = Arc::from(self.fit(spec, text, size, spacing, (max * 4.0).round() / 4.0, how).as_ref());
+        let cut: Arc<str> = Arc::from(
+            self.fit(spec, text, size, spacing, (max * 4.0).round() / 4.0, how)
+                .as_ref(),
+        );
         if let Ok(mut fits) = self.fits.lock() {
             if fits.len() >= LINES_CAP * 4 {
                 fits.clear();
@@ -273,7 +296,12 @@ impl Font {
     #[must_use]
     pub fn ascent_cached(&self, spec: &FontSpec, size: f64) -> f64 {
         let key = (Self::face_key(spec), size.to_bits());
-        if let Some(hit) = self.ascents.lock().ok().and_then(|ascents| ascents.get(&key).copied()) {
+        if let Some(hit) = self
+            .ascents
+            .lock()
+            .ok()
+            .and_then(|ascents| ascents.get(&key).copied())
+        {
             return hit;
         }
         let ascent = self.ascent_of(spec, size);
@@ -297,7 +325,12 @@ impl Font {
             h.finish()
         };
         let key = (text.to_owned(), face, size.to_bits(), spacing.to_bits());
-        if let Some(hit) = self.lines.lock().ok().and_then(|lines| lines.get(&key).cloned()) {
+        if let Some(hit) = self
+            .lines
+            .lock()
+            .ok()
+            .and_then(|lines| lines.get(&key).cloned())
+        {
             return hit;
         }
         let line = Arc::new(self.line_of(spec, text, size, spacing));
@@ -339,7 +372,13 @@ impl Font {
     /// is, and its outline at the origin; and the line's width. What a host
     /// that draws text from an atlas of glyphs places.
     #[must_use]
-    pub fn glyphs_of(&self, spec: &FontSpec, text: &str, size: f64, spacing: f64) -> (Vec<(u64, f64, Arc<BezPath>)>, f64) {
+    pub fn glyphs_of(
+        &self,
+        spec: &FontSpec,
+        text: &str,
+        size: f64,
+        spacing: f64,
+    ) -> (Vec<(u64, f64, Arc<BezPath>)>, f64) {
         let chain = self.book.chain(&spec.query());
         let mut glyphs = Vec::new();
         let mut pen_x = 0.0;

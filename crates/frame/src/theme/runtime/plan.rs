@@ -209,7 +209,9 @@ impl Plan {
         let mut scene: Scene = role.scene.clone();
         let parents = lay_out(&mut scene, role.root, size, layout, &role.binds, hugs, font);
         let prims = crate::render::build_scene_primitives(&scene, role.root);
-        let boxes: NodeMap<LayoutBox> = crate::render::build_scene_layout_boxes(&scene, role.root).into_iter().collect();
+        let boxes: NodeMap<LayoutBox> = crate::render::build_scene_layout_boxes(&scene, role.root)
+            .into_iter()
+            .collect();
 
         // Pre-order spans.
         let mut order = Default::default();

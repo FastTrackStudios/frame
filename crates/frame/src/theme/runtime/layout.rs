@@ -15,7 +15,6 @@
 //! The result is written back into a copy of the scene as plain absolute
 //! geometry (auto layout cleared), so the renderer only paints.
 
-
 use crate::theme::runtime::node_map::NodeMap;
 
 use crate::document::proto::{

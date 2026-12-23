@@ -20,7 +20,8 @@ impl Hasher for Folding {
         for chunk in bytes.chunks(8) {
             let mut word = [0u8; 8];
             word[..chunk.len()].copy_from_slice(chunk);
-            self.0 = (self.0.rotate_left(5) ^ u64::from_le_bytes(word)).wrapping_mul(0x51_7c_c1_b7_27_22_0a_95);
+            self.0 = (self.0.rotate_left(5) ^ u64::from_le_bytes(word))
+                .wrapping_mul(0x51_7c_c1_b7_27_22_0a_95);
         }
     }
 
@@ -34,7 +35,8 @@ impl Hasher for Folding {
 }
 
 /// A map keyed by node.
-pub(crate) type NodeMap<V> = HashMap<crate::document::proto::NodeId, V, BuildHasherDefault<Folding>>;
+pub(crate) type NodeMap<V> =
+    HashMap<crate::document::proto::NodeId, V, BuildHasherDefault<Folding>>;
 
 /// A set of nodes.
 pub(crate) type NodeSet = HashSet<crate::document::proto::NodeId, BuildHasherDefault<Folding>>;
@@ -48,8 +50,17 @@ mod tests {
     fn nodes_are_found_and_spread() {
         let ids: Vec<NodeId> = (0..1_000).map(|_| NodeId::new()).collect();
         let map: NodeMap<usize> = ids.iter().enumerate().map(|(n, id)| (*id, n)).collect();
-        assert!(ids.iter().enumerate().all(|(n, id)| map.get(id) == Some(&n)));
-        let hashes: HashSet<u64> = ids.iter().map(|id| std::hash::BuildHasher::hash_one(&BuildHasherDefault::<Folding>::default(), id)).collect();
+        assert!(
+            ids.iter()
+                .enumerate()
+                .all(|(n, id)| map.get(id) == Some(&n))
+        );
+        let hashes: HashSet<u64> = ids
+            .iter()
+            .map(|id| {
+                std::hash::BuildHasher::hash_one(&BuildHasherDefault::<Folding>::default(), id)
+            })
+            .collect();
         assert_eq!(hashes.len(), ids.len(), "no two ids hash alike");
     }
 }
