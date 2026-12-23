@@ -9,6 +9,8 @@
 //! - [`DrawRule`]: freehand drawing on a [`Canvas`](crate::surface::proto::ControlKind::Canvas),
 //!   handed over as one edit or fitted into items ([`FitRule`]).
 //! - [`PeakRule`]: the peaks of a spectrum under the pointer, to grab.
+//! - [`Uses`]: which items of a [`Repeat`](crate::surface::proto::ControlKind::Repeat)
+//!   are there, by their values.
 //! - [`Transition`]: one part going into another's place, others fading.
 //! - [`CurveRef`]: the other edge of a [`Curve`](crate::surface::proto::ControlKind::Curve)'s
 //!   filled region.
@@ -21,11 +23,69 @@ use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 use super::{
-    Assign, BindingIssue, Catalog, Chord, Command, Condition, Control, ControlKind, CurveInput,
-    EntryId, ParamAddr, SlotRole, StreamKind,
+    Assign, Axis, BindingIssue, Catalog, Chord, Command, Condition, Control, ControlKind,
+    CurveInput, EntryId, ParamAddr, SlotRole, StreamKind,
 };
 
 pub use crate::motion::proto::Easing;
+
+/// When an item of a [`Repeat`](ControlKind::Repeat) is there, for items
+/// without a switch of their own: a band that counts once its gain is not 0,
+/// a slot once it has a source. Addresses name the item with `{n}`.
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize, Facet)]
+pub struct Uses {
+    /// An item is used while any of these holds (or its `used` is on).
+    pub when: Vec<Condition>,
+    /// What makes one used: set when it is added, before the values the add
+    /// itself gives it.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[facet(default)]
+    pub make: Vec<Assign>,
+    /// What makes one unused: set when it is removed.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[facet(default)]
+    pub clear: Vec<Assign>,
+}
+
+impl Uses {
+    /// Whether [`Self::clear`] ends every condition by itself.
+    #[must_use]
+    pub fn clears(&self) -> bool {
+        self.when.iter().all(|c| {
+            let last = self.clear.iter().rfind(|a| a.addr == c.addr);
+            last.is_some_and(|a| !c.test(a.value))
+        })
+    }
+
+    /// Whether [`Self::make`] makes one hold by itself.
+    #[must_use]
+    pub fn makes(&self) -> bool {
+        self.when.iter().any(|c| {
+            let last = self.make.iter().rfind(|a| a.addr == c.addr);
+            last.is_some_and(|a| c.test(a.value))
+        })
+    }
+}
+
+/// A control on a feed that holds on to the furthest reading: its `Value`
+/// text and `PeakHold` marker show that one, whatever its bar or needle does.
+/// [`Command::Restart`](super::Command::Restart) lets go of it.
+#[derive(Debug, Clone, Copy, PartialEq, Default, Serialize, Deserialize, Facet)]
+pub struct Hold {
+    /// How long (ms) it stays before it falls.
+    #[serde(default)]
+    #[facet(default)]
+    pub hold_ms: f64,
+    /// How much it falls in a second, in the feed's units (dB), down to what
+    /// is read then. 0: it stays until it is let go.
+    #[serde(default)]
+    #[facet(default)]
+    pub fall: f64,
+    /// The lowest reading, not the highest (a gain reduction below 0).
+    #[serde(default)]
+    #[facet(default)]
+    pub lowest: bool,
+}
 
 /// How a popover comes, goes and follows its anchor. Without one it is up or
 /// down at once.
@@ -481,6 +541,104 @@ impl Control {
                     "draw `fade_ms` is {}; it is a time in ms",
                     d.fade_ms
                 ));
+            }
+        }
+        if self.tint_shades && self.slots_of(SlotRole::Tint).next().is_none() {
+            wrong("`tint_shades` shades nothing: it has no `Tint` slot".into());
+        } else if self.tint_shades && self.tint.is_empty() {
+            wrong("`tint_shades` needs a `tint` to shade with".into());
+        }
+        if let Some(h) = &self.hold {
+            let fed = matches!(
+                self.binding.as_ref().map(|b| &b.source),
+                Some(super::Source::Stream { .. })
+            );
+            if !fed {
+                wrong("`hold` holds a feed's reading: bind the control to a stream".into());
+            }
+            for (name, v) in [("hold_ms", h.hold_ms), ("fall", h.fall)] {
+                if !(v.is_finite() && v >= 0.0) {
+                    wrong(format!("hold `{name}` is {v}"));
+                }
+            }
+        }
+        if let Some(w) = &self.window {
+            let axis = match &self.kind {
+                ControlKind::Canvas { x, .. }
+                | ControlKind::Curve { x, .. }
+                | ControlKind::Plot { x, .. } => Some(x),
+                ControlKind::Handle { x_map, .. } => Some(&x_map.axis),
+                _ => None,
+            };
+            let least = w.least.is_finite() && w.least > 0.0 && w.least <= 1.0;
+            match axis {
+                None => wrong("`window` is on a control without a horizontal axis".into()),
+                Some(Axis::Time { .. }) => wrong("a history has no `window`".into()),
+                Some(a) if a.from_unit(1.0) <= a.from_unit(0.0) => {
+                    wrong("`window` needs an axis that goes up from left to right".into());
+                }
+                Some(_) if w.low == w.high => {
+                    wrong(format!("`{}` is both ends of the window", w.low));
+                }
+                Some(_) if !least => wrong(format!(
+                    "window `least` is {}; it is a share of the axis, over 0 and up to 1",
+                    w.least
+                )),
+                Some(_) => {}
+            }
+            let hands = [&w.wheel, &w.pan, &w.drag].iter().any(|c| c.is_some());
+            if hands && !matches!(self.kind, ControlKind::Canvas { .. }) {
+                wrong("only a canvas takes a window's `wheel`, `pan` and `drag`".into());
+            }
+            if w.wheel.is_some() && w.wheel == w.pan {
+                wrong("the same wheel both zooms and moves the window".into());
+            }
+        }
+        if let Some(i) = &self.interact {
+            // In a template its value is its item's index.
+            if let Some(c) = &i.carries
+                && c.value != super::INDEX
+                && c.number().is_none()
+            {
+                wrong(format!(
+                    "it carries `{}`; give a number, or `{{n}}` for the item's own",
+                    c.value
+                ));
+            }
+            for r in &i.takes {
+                if r.set.is_empty() {
+                    wrong(format!("it takes a `{}` and sets nothing", r.kind));
+                }
+                let mut given = r.set.iter().chain(&r.then);
+                if r.repeat.is_none() && given.any(|g| g.addr.0.contains(super::ITEM_INDEX)) {
+                    wrong(format!(
+                        "it takes a `{}` into `{{item}}`: name the `repeat` that is of",
+                        r.kind
+                    ));
+                }
+            }
+        }
+        for l in self.interact.iter().flat_map(|i| &i.links) {
+            match self.leading_param() {
+                None => wrong(format!(
+                    "`{}` is linked to a control that has no param",
+                    l.target
+                )),
+                Some(own) if *own == l.target => {
+                    wrong(format!("`{own}` is linked to itself"));
+                }
+                Some(_) => {}
+            }
+            if !l.by.is_finite() || l.by == 0.0 {
+                wrong(format!("the link to `{}` moves it by {}", l.target, l.by));
+            }
+        }
+        if let Some(u) = &self.uses {
+            if !matches!(self.kind, ControlKind::Repeat { .. }) {
+                wrong("only a repeat has items to use: put `uses` beside its `Repeat`".into());
+            }
+            if u.when.is_empty() {
+                wrong("`uses` has no condition in `when`".into());
             }
         }
         if let Some(p) = &self.peaks {

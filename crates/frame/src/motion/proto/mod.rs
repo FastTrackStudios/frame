@@ -301,6 +301,24 @@ pub enum Target {
     },
 }
 
+impl Target {
+    /// Whether it moves, turns or scales the node, with all that is in it.
+    #[must_use]
+    pub const fn places(&self) -> bool {
+        matches!(
+            self,
+            Self::X
+                | Self::Y
+                | Self::Rotate
+                | Self::Scale
+                | Self::StretchX
+                | Self::StretchY
+                | Self::SkewX
+                | Self::SkewY
+        )
+    }
+}
+
 /// A number, or an expression evaluated each frame (a dynamics parameter
 /// bound to a param: `"damping": "0.1 + norm(spring/damping)"`).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Facet)]

@@ -14,6 +14,7 @@ use crate::surface::runtime::gesture::{Input, Modifiers};
 use crate::surface::runtime::plot::Trace;
 
 use super::ramp::Ramp;
+use super::repeat::Template;
 use super::shown::Drawn;
 use super::ui::chord;
 use super::{EngineCall, Runtime};
@@ -181,7 +182,11 @@ impl Runtime {
         let ControlKind::Canvas { x, y, .. } = &control.kind else {
             return Vec::new();
         };
-        let (x, y, rule) = (x.clone(), self.zoomed_axis(control, y), rule.clone());
+        let (x, y, rule) = (
+            self.seen_axis(control, x),
+            self.zoomed_axis(control, y),
+            rule.clone(),
+        );
         let path: Vec<PathPoint> = d
             .path()
             .into_iter()
@@ -219,7 +224,7 @@ impl Runtime {
         let Some(tpl) = self.expansion.templates.get(&template).cloned() else {
             return;
         };
-        let used: Vec<(NodeId, u32)> = (tpl.first..tpl.first + tpl.count)
+        let used: Vec<(NodeId, u32)> = (tpl.first..tpl.first.saturating_add(tpl.count))
             .filter(|n| self.item_used(template, *n))
             .map(|n| (template, n))
             .collect();
@@ -266,9 +271,7 @@ impl Runtime {
                 break;
             };
             self.fill_item(rule, item, n, t, calls);
-            if let Some(used) = tpl.used_addr(n) {
-                self.set_real(&used, 1.0, t, calls);
-            }
+            self.switch_on(&tpl, n, t, calls);
         }
         self.update_active();
     }
@@ -291,8 +294,21 @@ impl Runtime {
         }
     }
 
+    /// An item that has its values is in use from here on.
+    pub(super) fn switch_on(
+        &mut self,
+        tpl: &Template,
+        n: u32,
+        t: f64,
+        calls: &mut Vec<EngineCall>,
+    ) {
+        if let Some(used) = tpl.used_addr(n) {
+            self.set_real(&used, 1.0, t, calls);
+        }
+    }
+
     /// The next free item of a repeat, every param of it back at its
-    /// default (not in use yet).
+    /// default and then at what makes it used (its `used` still off).
     pub(super) fn take_item(
         &mut self,
         template: NodeId,
@@ -300,7 +316,8 @@ impl Runtime {
         calls: &mut Vec<EngineCall>,
     ) -> Option<u32> {
         let tpl = self.expansion.templates.get(&template)?.clone();
-        let n = (tpl.first..tpl.first + tpl.count).find(|n| !self.item_used(template, *n))?;
+        let n = (tpl.first..tpl.first.saturating_add(tpl.count))
+            .find(|n| !self.item_used(template, *n))?;
         if let Some(prefix) = tpl.family_prefix(n) {
             let family: Vec<(ParamAddr, f64, bool)> = self
                 .catalog
@@ -317,6 +334,12 @@ impl Runtime {
                     let b = Binding::param(addr.0.clone());
                     self.send(&b, default, EditPhase::End, t, calls);
                 }
+            }
+        }
+        if let Some(uses) = &tpl.uses {
+            for a in &uses.make {
+                let addr = ParamAddr::new(substitute(&a.addr.0, n));
+                self.set_real(&addr, a.value, t, calls);
             }
         }
         Some(n)

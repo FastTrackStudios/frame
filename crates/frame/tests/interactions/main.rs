@@ -3,15 +3,23 @@
 
 mod between;
 mod common;
+mod connect;
 mod draw;
 mod ends;
 mod feeds;
 mod hands;
+mod held;
+mod hits;
 mod items;
+mod links;
+mod menus;
 mod peaks;
 mod places;
 mod popover;
 mod stretch;
 mod tails;
+mod tint;
 mod transition;
+mod uses;
+mod window;
 mod zoom;

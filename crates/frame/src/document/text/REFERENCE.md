@@ -445,10 +445,95 @@ holds, and back when it does not, with other nodes fading on their own times:
   popover it is on stays up meanwhile.
 - `slop`: px a press moves before it drags; less is a click and changes
   nothing.
+- `group`: how the rest of a selection goes along. `"Travel"` (without it): by
+  the same distance. `"Scale"`: sideways the same, their height by proportion,
+  so two gains keep their ratio; one at 0 stays, and one grabbed at 0 moves all
+  by the same distance.
+- `links`: `[{"target":"comp/drive","by":-1,"chord":{"option":true},"when":{…}}]`,
+  params that go along while the control is dragged, or turned by the wheel or
+  a key: from where they stood, `by` times as far as its own value moved (in
+  its units; -1: the opposite way). A handle leads by its height. Selected
+  handles dragged along bring their own links. A reset leaves them alone.
 - `add` (a canvas): `[{"chord":{"option":true},"set":[{"addr":"eq/b{n}_dyn_range","value":-6}]}]`,
   what else a double-click with those keys held sets on the item it adds.
+- A menu row's `each: true`: opened on an item that is selected, it runs for
+  every selected one. A toggle or a choice puts them all where it puts the one
+  it was opened on; `Remove` takes all of them away.
 - A menu row's `enabled` (a condition): dimmed and not to be picked while it
   does not hold.
+
+### A part of a frequency axis (`window`)
+
+An axis that zooms and pans: from the value of `low` to that of `high`, two
+params in the axis's units. Give it to every control over the axis: the canvas,
+its curves, plots and handles.
+
+```jsx
+"window":{"low":"eq/view_low","high":"eq/view_high","least":0.05,"wheel":{},"pan":{"shift":true},"drag":{"option":true}}
+```
+
+- `wheel`, `pan`, `drag` (canvases): the keys (`{}`: none) with which the wheel
+  zooms about the pointer, the wheel moves along, and a drag does both: what was
+  pressed stays under the pointer, up is closer. A double-click with the keys of
+  `drag` shows all of it. A strip under the plot with `"drag":{}` is a ruler.
+- `least`: the narrowest, as a share of the axis (of its octaves).
+- Curves are worked out over the part shown; lines are cut at its edges. A
+  handle outside it is not there; one in the hand stops at the edge.
+- The lines of a grid that go along: a `Handle` with no bindings, its
+  frequency as `x_map.shift` and the same `window`. It takes no presses.
+
+### Items that are there by their values (`uses`)
+
+A `Repeat` whose items have no switch of their own: an item is there while any
+of `when` holds.
+
+```jsx
+"kind":{"Repeat":{"first":1,"count":8,"used":null}},
+"uses":{"when":[{"addr":"eq/b{n}_gain","any_of":[0],"not":true}],"make":[{"addr":"eq/b{n}_gain","value":3}],"clear":[{"addr":"eq/b{n}_gain","value":0}]}
+```
+
+- `make`: set when an item is added (a double-click on a canvas, a peak, a
+  fitted drawing), before the place and values the add itself gives it.
+- `clear`: set when one is removed. Lint warns where that leaves it there.
+- With a `used` as well, either will do; adding and removing switch it too.
+
+### Dragging one control onto another (`carries`, `takes`)
+
+A source pulled onto a knob connects the two: the next free item of a `Repeat`
+of connections gets the source's number and the knob's.
+
+```jsx
+"interact":{"carries":{"kind":"source","value":"{n}"}}
+"interact":{"takes":[{"kind":"source","repeat":"…slots…","set":[{"addr":"mod/s{item}_source"},{"addr":"mod/s{item}_target","value":4}],"then":[{"addr":"mod/s{item}_depth","value":0.5}]}]}
+```
+
+- `carries.value`: a number, or `{n}` for the item's own. Pressed and let go
+  without a drag, the control does what it always does.
+- `takes[].set`: the values that make the connection, `value` left out for the
+  one carried. A connection that is there already is not made twice. `then`:
+  what a new one starts with. In addresses `{item}` is the item taken,
+  `{carried}` the value carried. Without `repeat` the values are just set.
+- `when` (a condition): takes it only while that holds.
+- Slots: `Takes` (shown on every control that would take what is in the hand),
+  `TakesOver` (on the one under the pointer) and, on the source, `CarryLine` (a
+  stroked vector that becomes the line to the pointer; draw it above the rest).
+- Escape, or letting go elsewhere, drops it.
+
+### A reading that is held (`hold`)
+
+A meter, a gauge, a readout or a plot on a feed that shows the furthest reading
+there has been: in its `Value` text and at its `PeakHold` slot. Its bar or
+needle goes on as it is.
+
+```jsx
+"binding":{…stream…},"hold":{"hold_ms":2000,"fall":12,"lowest":false}
+```
+
+- `hold_ms`: how long it stays; `fall`: how much it then falls in a second, in
+  the feed's units, down to what is read. `fall` 0: it stays until let go.
+- `lowest`: the lowest reading (a gain reduction below 0).
+- `{"Restart":{"node":"…"}}`, a command, lets go of what that control holds: put
+  it in the `press` of the readout itself to clear it with a click.
 
 ### Small things controls take
 
@@ -459,11 +544,17 @@ holds, and back when it does not, with other nodes fading on their own times:
   `…freq` input is one of them, so a narrow band is drawn to its tip.
 - A `Plot`'s `to_edges`: a spectrum goes on at its first and last level to the
   edges of a wider axis.
+- `tint_shades: true` beside a `tint`: its `Tint` slots' gradients take the
+  colour too, every stop as bright next to the brightest as it was, with its
+  alpha. Without it only solid paints are tinted.
 - `arc_from`: where a `ValueArc` starts, in the param's units.
 - `peaks.range`: `{"param":"eq/analyser_range","spans":[[-60,0],[-90,0]]}`, the
   canvas's dB by a choice param, instead of `min` and `max`.
 - `{"CycleBack":{"addr":"…"}}`: a choice's previous option.
 - `{n}` works in the motions of a `Repeat`'s nodes.
+- A press finds a control where it is drawn: on a panel that a motion moves,
+  turns or scales, on a handle, and a handle in a popover. One that is dragged
+  stays where it was pressed, whatever it moves.
 - What is out of sight costs next to nothing: put rarely seen parts in a
   `Repeat` with `used`, a popover, or under a `show_if`. An item is made when it
   is first shown.

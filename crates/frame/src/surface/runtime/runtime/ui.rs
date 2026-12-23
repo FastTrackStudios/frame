@@ -11,7 +11,7 @@ use uuid::Uuid;
 use crate::document::proto::{NodeId, NodeKind};
 use crate::surface::proto::{
     Assign, Binding, Chord, ClickAction, Command, Condition, Control, ControlKind, DragMode,
-    EditPhase, ParamAddr, ParamKind, Placement, Show, Source,
+    EditPhase, GroupMode, ParamAddr, ParamKind, Placement, Show, Source,
 };
 
 use super::repeat::{bind_context, instance_id};
@@ -80,9 +80,18 @@ const MENU_PRESS_MS: f64 = 150.0;
 /// How opaque a menu row is while it is off.
 pub(super) const ROW_OFF: f64 = 0.4;
 
-/// A group drag: the grabbed handle, and every moved handle's unit point
-/// at the start.
-pub(crate) type GroupDrag = (NodeId, HashMap<NodeId, (f64, f64)>);
+/// Where a handle of a group drag was at the start.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct Start {
+    /// How far across its whole axis it was, whatever part of it is shown,
+    /// and its unit height.
+    uv: (f64, f64),
+    /// Its height's value (engineering units).
+    height: Option<f64>,
+}
+
+/// A group drag: the grabbed handle, and where every moved one began.
+pub(crate) type GroupDrag = (NodeId, HashMap<NodeId, Start>);
 
 /// A text field being edited.
 #[derive(Debug, Clone, PartialEq)]
@@ -109,6 +118,10 @@ pub(crate) struct Ui {
     pub marquee: Option<Marquee>,
     /// Unit points of every handle a group drag moves, at its start.
     pub group: Option<GroupDrag>,
+    /// Where the control in the hand was when it was pressed.
+    pub pressed_at: Option<super::placed::Pressed>,
+    /// Params that go along with the drag.
+    pub linked: Vec<super::linked::Linked>,
     /// A handle dragged out of its area (let go there, its item goes).
     pub outside: Option<NodeId>,
     /// The last vertical unit a resonance (wheel-mode) drag saw.
@@ -143,6 +156,10 @@ pub(crate) struct Ui {
     pub drawing: Option<super::drawing::Drawing>,
     /// How far each drawn-on canvas has dimmed the rest.
     pub dims: HashMap<NodeId, super::ramp::Ramp>,
+    /// A source in the hand.
+    pub carry: Option<super::carry::Carrying>,
+    /// A canvas's axis in the hand.
+    pub window: Option<super::window::WindowDrag>,
     /// A drag on a range that grows.
     pub reach: Option<super::zoom::Reach>,
     /// Popovers with a [`Presence`](crate::surface::proto::Presence): what
@@ -176,6 +193,7 @@ impl Ui {
             (m.to.0.to_bits(), m.to.1.to_bits()).hash(&mut h);
         }
         self.outside.hash(&mut h);
+        self.carry.map(|c| (c.from, c.out, c.over)).hash(&mut h);
         if let Some(e) = &self.edit {
             (e.node, e.caret, e.anchor).hash(&mut h);
         }
@@ -200,6 +218,8 @@ impl Ui {
         self.dims.retain(|id, _| alive(id));
         self.peaks.clear();
         self.grab = None;
+        self.window = self.window.filter(|d| alive(&d.canvas));
+        self.carry = self.carry.filter(|c| alive(&c.from));
         self.drawing = self.drawing.take().filter(|d| alive(&d.canvas));
         if self.edit.as_ref().is_some_and(|e| !alive(&e.node)) {
             self.edit = None;
@@ -330,14 +350,19 @@ impl Runtime {
         let Some(t) = self.expansion.templates.get(&template) else {
             return false;
         };
-        t.used_addr(n)
-            .is_none_or(|a| self.real(&a).is_some_and(|v| v >= 0.5))
+        t.is_used(n, |c| self.holds(c))
     }
 
     /// Whether `cond` holds now.
     #[must_use]
     pub fn holds(&self, cond: &Condition) -> bool {
         self.real(&cond.addr).is_some_and(|v| cond.test(v))
+    }
+
+    /// Whether a control is not there now: its `show_if` fails, or it stands
+    /// outside its window.
+    pub(super) fn put_away(&self, id: NodeId, c: &Control) -> bool {
+        c.show_if.as_ref().is_some_and(|cond| !self.holds(cond)) || self.out_of_window(id, c)
     }
 
     /// Whether node `id` is drawn: not in a template, not in an unused
@@ -363,11 +388,7 @@ impl Runtime {
                 return false;
             }
             if let Some(control) = self.surface.controls.get(&c) {
-                if control
-                    .show_if
-                    .as_ref()
-                    .is_some_and(|cond| !self.holds(cond))
-                {
+                if self.put_away(c, control) {
                     return false;
                 }
                 match control.kind {
@@ -730,6 +751,10 @@ impl Runtime {
             .collect();
         pops.reverse();
         roots.extend(pops);
+        if roots.is_empty() {
+            return None;
+        }
+        let moved = self.moved_now();
         for root in roots {
             let (dx, dy) = self.displacement(root);
             let hit = self.topmost(root, true, &|id, c| {
@@ -743,17 +768,16 @@ impl Runtime {
                             ..
                         }
                     ))
-                    && self.box_of(id).is_some_and(|b| {
-                        inside(
-                            &Bounds {
-                                x: b.x + dx,
-                                y: b.y + dy,
-                                ..b
-                            },
-                            x,
-                            y,
-                        )
-                    })
+                    && self
+                        .hit_box_of(id, c)
+                        .or_else(|| self.box_of(id))
+                        .is_some_and(|b| {
+                            let (x, y) = (x - dx, y - dy);
+                            let at = self
+                                .place_now(id, &moved, false)
+                                .map_or((x, y), |t| super::apply(&t, x, y));
+                            inside(&b, at.0, at.1)
+                        })
                     && self.hittable(id, c)
             });
             if hit.is_some() {
@@ -801,7 +825,7 @@ impl Runtime {
                 .surface
                 .controls
                 .get(&id)
-                .is_none_or(|c| c.show_if.as_ref().is_none_or(|cond| self.holds(cond)))
+                .is_none_or(|c| !self.put_away(id, c))
             && self.surface.scene.node(id).is_some_and(|n| n.visible)
     }
 
@@ -813,7 +837,7 @@ impl Runtime {
         {
             return false;
         }
-        self.is_shown(id)
+        !Self::only_marks(c) && self.is_shown(id)
     }
 
     // ── selection ─────────────────────────────────────────────────────────
@@ -956,6 +980,8 @@ impl Runtime {
                 .iter()
                 .filter(|(_, c)| c.repeat == template)
                 .map(|(r, _)| *r)
+                // An open menu is of what it was opened on.
+                .filter(|r| self.ui.menus.iter().all(|m| m.node != *r))
                 .collect();
             for root in roots {
                 self.rebind(root, n);
@@ -969,7 +995,7 @@ impl Runtime {
             let control = rt.surface.controls.get(id)?;
             control.binding.clone()
         };
-        let drawn = self.histories.keys();
+        let drawn = self.histories.keys().chain(self.held.keys());
         let drawn: Vec<_> = drawn.map(|id| (*id, bound(self, id))).collect();
         if bind_context(&mut self.surface, &mut self.expansion, root, n) {
             for id in self.surface.scene.walk(root) {
@@ -977,10 +1003,12 @@ impl Runtime {
                     self.gestures.insert(id, Gesture::of(c));
                 }
             }
-            // What a history has drawn of another item is not this one's.
+            // What a history has drawn of another item, or a reading holds
+            // of it, is not this one's.
             for (id, was) in drawn {
                 if bound(self, &id) != was {
                     self.histories.remove(&id);
+                    self.restart(id);
                 }
             }
             // Its meters, histories and tails hear other feeds now.
@@ -1085,14 +1113,9 @@ impl Runtime {
                     calls.extend(self.remove_items(&items, t));
                 }
                 Command::Edit { node } => {
-                    let id = match item {
-                        Some((_, n)) if self.expansion.template_nodes.contains(&NodeId(*node)) => {
-                            instance_id(NodeId(*node), n)
-                        }
-                        _ => NodeId(*node),
-                    };
-                    self.begin_edit(id, true);
+                    self.begin_edit(self.named(*node, item), true);
                 }
+                Command::Restart { node } => self.restart(self.named(*node, item)),
                 Command::Add => {
                     if let Some((canvas, u, v)) = self.ui.menus.first().and_then(|m| m.point) {
                         calls.extend(self.add_at(canvas, u, v, t).0);
@@ -1103,7 +1126,17 @@ impl Runtime {
         calls
     }
 
-    /// Remove items: clear their `used` flags.
+    /// The node a command names: in a template, `item`'s own.
+    fn named(&self, node: Uuid, item: Option<(NodeId, u32)>) -> NodeId {
+        match item {
+            Some((_, n)) if self.expansion.template_nodes.contains(&NodeId(node)) => {
+                instance_id(NodeId(node), n)
+            }
+            _ => NodeId(node),
+        }
+    }
+
+    /// Remove items: clear their `used` flags, and set what their `uses` says.
     pub fn remove_items(&mut self, items: &[(NodeId, u32)], t: f64) -> Vec<EngineCall> {
         let mut calls = Vec::new();
         let mut done: Vec<(NodeId, u32)> = Vec::new();
@@ -1124,15 +1157,10 @@ impl Runtime {
             calls.extend(self.end_drag(t));
         }
         for (template, n) in &done {
-            let Some(addr) = self
-                .expansion
-                .templates
-                .get(template)
-                .and_then(|tpl| tpl.used_addr(*n))
-            else {
-                continue;
-            };
-            self.set_real(&addr, 0.0, t, &mut calls);
+            let tpl = self.expansion.templates.get(template);
+            for a in tpl.map(|tpl| tpl.clear(*n)).unwrap_or_default() {
+                self.set_real(&a.addr, a.value, t, &mut calls);
+            }
         }
         self.ui.selected.retain(|s| {
             self.expansion
@@ -1187,7 +1215,7 @@ impl Runtime {
         let resolve = |a: &ParamAddr| ParamAddr::new(crate::surface::proto::substitute(&a.0, n));
         let y_axis = self.zoomed_axis(&control, y);
         let (xv, yv) = (
-            x.from_unit(u.clamp(0.0, 1.0)),
+            self.seen_axis(&control, x).from_unit(u.clamp(0.0, 1.0)),
             y_axis.from_unit(v.clamp(0.0, 1.0)),
         );
         let zone = rule.zone(xv, v).cloned();
@@ -1211,9 +1239,7 @@ impl Runtime {
         {
             self.set_real(&resolve(&s.addr), s.value, t, &mut calls);
         }
-        if let Some(used) = tpl.used_addr(n) {
-            self.set_real(&used, 1.0, t, &mut calls);
-        }
+        self.switch_on(&tpl, n, t, &mut calls);
         // Select the new item's selectable control.
         let new = self
             .surface
@@ -1298,6 +1324,10 @@ impl Runtime {
             calls.extend(self.commit_edit());
         }
         self.captured = hit;
+        self.ui.pressed_at = None;
+        if let Some(h) = hit {
+            self.hold_place(h);
+        }
         self.ui.press = Some(Press {
             x,
             y,
@@ -1313,6 +1343,7 @@ impl Runtime {
         });
         self.ui.outside = None;
         self.ui.group = None;
+        self.ui.carry = None;
         self.ui.wheel_drag = None;
         let Some(id) = hit else {
             if !mods.fine {
@@ -1330,6 +1361,12 @@ impl Runtime {
             return calls;
         };
         match &control.kind {
+            ControlKind::Canvas { .. }
+                if control.window.is_some()
+                    && self.grab_window(id, (x, y), mods, t, &mut calls) =>
+            {
+                return calls;
+            }
             ControlKind::Canvas { .. } if self.grab_peak(id, x, y) => return calls,
             ControlKind::Canvas { .. } => {
                 let base = if mods.fine {
@@ -1391,7 +1428,7 @@ impl Runtime {
             }
             // A group drag: every selected handle moves with this one.
             if self.ui.selected.len() > 1 && self.ui.selected.contains(&id) {
-                let starts: HashMap<NodeId, (f64, f64)> = self
+                let starts: HashMap<NodeId, Start> = self
                     .ui
                     .selected
                     .clone()
@@ -1399,14 +1436,25 @@ impl Runtime {
                     .filter_map(|s| {
                         let c = self.surface.controls.get(&s)?;
                         let (u, v) = self.handle_uv(c)?;
-                        Some((s, (u.unwrap_or(0.5), v.unwrap_or(0.5))))
+                        let start = Start {
+                            uv: (
+                                self.handle_across(c)
+                                    .or(u)
+                                    .map_or(0.5, |u| self.on_the_whole(c, u)),
+                                v.unwrap_or(0.5),
+                            ),
+                            height: self.height_value(c),
+                        };
+                        Some((s, start))
                     })
                     .collect();
                 self.ui.group = Some((id, starts));
             }
         }
         self.update_active();
-        calls.extend(self.feed(id, input, t));
+        if !self.pick_up(id, input) {
+            calls.extend(self.feed(id, input, t));
+        }
         calls
     }
 
@@ -1439,8 +1487,11 @@ impl Runtime {
             }
             return calls;
         }
-        if self.go_on_drawing(x, y) {
+        if self.go_on_drawing(x, y) || self.carry_on(x, y) {
             return Vec::new();
+        }
+        if let Some(calls) = self.drag_window(x, y, t) {
+            return calls;
         }
         if let Some(m) = &mut self.ui.marquee {
             m.to = (x, y);
@@ -1529,6 +1580,16 @@ impl Runtime {
             self.captured = None;
             return self.end_drawing(input, t);
         }
+        if let Some(calls) = self.drop_window(input, t) {
+            self.captured = None;
+            return calls;
+        }
+        if self.put_down(input, t, &mut calls).is_some() {
+            self.captured = None;
+            self.ui.group = None;
+            self.update_active();
+            return calls;
+        }
         let inert = press.as_ref().is_some_and(|p| p.inert);
         if !inert {
             calls.extend(self.feed(id, input, t));
@@ -1540,7 +1601,7 @@ impl Runtime {
             let inside_now = match input {
                 Input::Up { x, y, .. } => {
                     let (dx, dy) = self.displacement(id);
-                    self.hit_box(id).is_none_or(|b| inside(&b, x - dx, y - dy))
+                    self.is_on(id, x - dx, y - dy)
                 }
                 _ => false,
             };
@@ -1575,7 +1636,16 @@ impl Runtime {
         let Some(control) = self.surface.controls.get(&id).cloned() else {
             return Vec::new();
         };
+        // What is still only a press on a source is not one of it any more.
+        let runs = control.interact.as_ref();
+        let runs = runs.is_some_and(|i| !i.double_click.is_empty());
+        if runs || matches!(control.kind, ControlKind::Canvas { .. }) {
+            self.ui.carry = None;
+        }
         if let ControlKind::Canvas { .. } = control.kind {
+            if let Some(calls) = self.whole_window(id, t) {
+                return calls;
+            }
             self.ui.marquee = None;
             let Some(p) = self.ui.press.clone() else {
                 return Vec::new();
@@ -1739,6 +1809,7 @@ impl Runtime {
             .group
             .as_ref()
             .and_then(|(_, s)| s.get(&id).copied());
+        let scales = interact.group == GroupMode::Scale;
         for o in outputs {
             let Output::SetXy {
                 x: nu,
@@ -1749,13 +1820,23 @@ impl Runtime {
                 self.handle_output(control, o, t, &mut calls);
                 continue;
             };
-            let from = start.unwrap_or(uv);
+            let from = start.map_or(uv, |s| s.uv);
             // Held by the pointer where the range is now.
             let nv = held.map_or(nv, |v| v.clamp(0.0, 1.0));
+            // Where it is, though the window may have left it behind.
+            let across = self.handle_across(control);
+            // A key moves what is outside the window from there.
+            let nu = match across {
+                Some(u) if matches!(input, Input::Key { .. }) && u != uv.0 => {
+                    let (first, last) = self.beyond_window(control);
+                    (u + nu - uv.0).clamp(first, last)
+                }
+                _ => nu,
+            };
             let (nu, nv) = match mode {
                 DragMode::Free => (nu, nv),
                 DragMode::XOnly => (nu, uv.1),
-                DragMode::YOnly => (uv.0, nv),
+                DragMode::YOnly => (across.unwrap_or(uv.0), nv),
                 DragMode::Wheel { per_px } => {
                     let last = self.ui.wheel_drag.unwrap_or(nv);
                     self.ui.wheel_drag = Some(nv);
@@ -1779,7 +1860,7 @@ impl Runtime {
                             &mut calls,
                         );
                     }
-                    (uv.0, uv.1)
+                    (across.unwrap_or(uv.0), uv.1)
                 }
             };
             if !matches!(mode, DragMode::Wheel { .. }) {
@@ -1799,15 +1880,33 @@ impl Runtime {
             if let Some((grabbed, starts)) = self.ui.group.clone()
                 && grabbed == id
             {
-                let du = nu - from.0;
-                for (other, (su, sv)) in starts {
+                let du = self.on_the_whole(control, nu) - from.0;
+                let ratio = start
+                    .and_then(|s| s.height)
+                    .filter(|h| scales && h.abs() > 1e-6)
+                    .and_then(|h| Some(self.height_value(control)? / h));
+                for (
+                    other,
+                    Start {
+                        uv: (su, sv),
+                        height,
+                    },
+                ) in starts
+                {
                     if other == id {
                         continue;
                     }
                     if let Some(oc) = self.surface.controls.get(&other).cloned() {
                         let out = Output::SetXy {
-                            x: (su + du).clamp(0.0, 1.0),
-                            y: self.group_height(&oc, sv, from.1, nv).clamp(0.0, 1.0),
+                            x: self.on_the_part(&oc, (su + du).clamp(0.0, 1.0)),
+                            // Past the edge of what is shown, it still
+                            // keeps its proportion.
+                            y: ratio
+                                .zip(height)
+                                .and_then(|(k, h)| self.height_of(&oc, h * k))
+                                .unwrap_or_else(|| {
+                                    self.group_height(&oc, sv, from.1, nv).clamp(0.0, 1.0)
+                                }),
                             phase,
                         };
                         self.handle_output(&oc, out, t, &mut calls);
@@ -2135,6 +2234,7 @@ impl Runtime {
             return Vec::new();
         }
         let commands = item.commands.clone();
+        let others = m.item.map_or_else(Vec::new, |i| self.selected_with(i));
         // Commands resolve against the item (already bound for context
         // menus: resolve once more is harmless).
         let point = self.ui.menus.first().and_then(|m| m.point);
@@ -2144,11 +2244,92 @@ impl Runtime {
                 point,
                 ..saved[0].clone()
             }];
-            self.run(&commands, m.item, None, t)
+            let mut calls = self.run(&commands, m.item, None, t);
+            if item.each {
+                let written = self.as_written(m.node, row).unwrap_or(commands);
+                calls.extend(self.run_for_rest(&written, m.item, &others, t));
+            }
+            calls
         };
         self.ui.menus.clear();
         self.update_active();
         calls
+    }
+
+    /// The commands of row `row` as the document has them, for any item: a
+    /// menu's own name the item it is open on.
+    fn as_written(&self, menu: NodeId, row: usize) -> Option<Vec<Command>> {
+        let ex = &self.expansion;
+        let control = ex
+            .contexts
+            .values()
+            .find_map(|c| c.controls.get(&menu))
+            .or_else(|| {
+                let (_, template, n) = ex.owner.get(&menu)?;
+                let mut controls = ex.templates.get(template)?.controls.iter();
+                controls
+                    .find(|(id, _)| instance_id(**id, *n) == menu)
+                    .map(|(_, c)| c)
+            })?;
+        let ControlKind::Menu { items, .. } = &control.kind else {
+            return None;
+        };
+        items.get(row).map(|i| i.commands.clone())
+    }
+
+    /// The other selected items of `item`'s repeat, if it is selected too.
+    fn selected_with(&self, item: (NodeId, u32)) -> Vec<(NodeId, u32)> {
+        let mut out: Vec<(NodeId, u32)> = Vec::new();
+        for i in self.ui.selected.iter().filter_map(|s| self.item_of(*s)) {
+            if i.0 == item.0 && !out.contains(&i) {
+                out.push(i);
+            }
+        }
+        let among = out.contains(&item);
+        out.retain(|i| among && *i != item);
+        out
+    }
+
+    /// What `item` was just given, for `others` too.
+    fn run_for_rest(
+        &mut self,
+        commands: &[Command],
+        item: Option<(NodeId, u32)>,
+        others: &[(NodeId, u32)],
+        t: f64,
+    ) -> Vec<EngineCall> {
+        let Some((_, n)) = item else {
+            return Vec::new();
+        };
+        // A toggle or a choice lands where it did on the first.
+        let same: Vec<Command> = commands
+            .iter()
+            .filter_map(|c| match c {
+                Command::Toggle { addr }
+                | Command::Cycle { addr }
+                | Command::CycleBack { addr } => {
+                    let first = ParamAddr::new(crate::surface::proto::substitute(&addr.0, n));
+                    Some(Command::Set {
+                        addr: addr.clone(),
+                        value: self.real(&first)?,
+                    })
+                }
+                // There is one of these, whatever it was opened on.
+                Command::Invoke { .. } | Command::Edit { .. } | Command::Add => None,
+                other => Some(other.clone()),
+            })
+            // What names no item was done once.
+            .filter(|c| match c {
+                Command::Set { addr, .. } | Command::Invert { addr } | Command::Reset { addr } => {
+                    addr.0.contains(crate::surface::proto::INDEX)
+                }
+                _ => true,
+            })
+            .collect();
+        others
+            .iter()
+            .flat_map(|o| self.run(&same, Some(*o), None, t))
+            .collect()
     }
 
     fn menu_key(&mut self, key: Key, t: f64) -> Vec<EngineCall> {
@@ -2218,7 +2399,7 @@ impl Runtime {
     }
 
     fn route_key(&mut self, key: Key, mods: Modifiers, t: f64) -> Option<Vec<EngineCall>> {
-        if key == Key::Escape && self.drop_drawing() {
+        if key == Key::Escape && (self.drop_drawing() || self.drop_carried()) {
             self.captured = None;
             return Some(Vec::new());
         }

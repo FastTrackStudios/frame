@@ -14,9 +14,13 @@ impl Runtime {
         let Some(id) = self.captured else {
             return Vec::new();
         };
-        let calls = self.feed(id, Input::Cancel { t }, t);
+        let calls = match self.drop_window(Input::Up { x: 0.0, y: 0.0, t }, t) {
+            Some(calls) => calls,
+            None => self.feed(id, Input::Cancel { t }, t),
+        };
         self.captured = None;
         self.ui.group = None;
+        self.ui.carry = None;
         self.ui.wheel_drag = None;
         self.ui.outside = None;
         self.ui.marquee = None;
@@ -30,7 +34,8 @@ impl Runtime {
     fn same_in(&self, next: &Self, id: &NodeId) -> bool {
         let of = |rt: &Self| {
             let c = rt.surface.controls.get(id)?;
-            Some((c.kind.clone(), c.binding.clone(), c.y_binding.clone()))
+            let bound = (c.binding.clone(), c.y_binding.clone());
+            Some((c.kind.clone(), bound, c.window.clone()))
         };
         of(self).is_some_and(|c| of(next) == Some(c))
     }

@@ -10,10 +10,10 @@ use facet::Facet;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
-use crate::surface::proto::behavior::{CurveRef, DrawRule, PeakRule, Presence};
+use crate::surface::proto::behavior::{CurveRef, DrawRule, Hold, PeakRule, Presence, Uses};
 use crate::surface::proto::curve::Curve;
 use crate::surface::proto::interact::{
-    AddRule, ClickAction, Command, Condition, Interact, MenuItem, Placement, Show, Zoom,
+    AddRule, ClickAction, Command, Condition, Interact, MenuItem, Placement, Show, Window, Zoom,
 };
 use crate::surface::proto::param::{
     Catalog, EntryId, ParamAddr, ParamKind, StreamKind, ValueFormat,
@@ -685,6 +685,14 @@ pub enum SlotRole {
     PeakMarker,
     /// The text saying where the `PeakMarker` of the same order is.
     PeakLabel,
+    /// Shown only while something this control takes is being carried.
+    Takes,
+    /// Shown only while it is over this control: let go, it is connected.
+    TakesOver,
+    /// The line from a control that [carries](crate::surface::proto::Carry)
+    /// to the pointer: its outline becomes it (stroke it), and it is hidden
+    /// while nothing is carried.
+    CarryLine,
 }
 
 /// "Node `node` plays `role`." `node` is a design node id (uuid).
@@ -743,6 +751,11 @@ pub struct Control {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     #[facet(default)]
     pub tint: Vec<String>,
+    /// `Tint` slots take the tint into their gradients too: every stop keeps
+    /// how bright it is next to the brightest of its gradient, and its alpha.
+    #[serde(default)]
+    #[facet(default)]
+    pub tint_shades: bool,
     /// How a popover fades, waits, and holds still while it is used.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[facet(default)]
@@ -775,6 +788,19 @@ pub struct Control {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[facet(default)]
     pub arc_from: Option<f64>,
+    /// It shows the furthest reading of its feed, held.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[facet(default)]
+    pub hold: Option<Hold>,
+    /// The part of its horizontal axis that is shown (canvases, curves,
+    /// plots, handles).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[facet(default)]
+    pub window: Option<Window>,
+    /// Which items of a `Repeat` are there, by their values.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[facet(default)]
+    pub uses: Option<Uses>,
 }
 
 /// 0 VU = −18 dBFS: the digital operating level every VU meter is
@@ -856,6 +882,7 @@ impl Control {
             show_if: None,
             zoom: None,
             tint: Vec::new(),
+            tint_shades: false,
             presence: None,
             between: None,
             draw: None,
@@ -863,6 +890,9 @@ impl Control {
             samples: None,
             to_edges: false,
             arc_from: None,
+            hold: None,
+            window: None,
+            uses: None,
         }
     }
 
@@ -981,6 +1011,15 @@ impl Control {
                     .map(|c| &c.addr),
             );
             out.extend(i.add.iter().flat_map(|a| &a.set).map(|a| &a.addr));
+            let whens = i.takes.iter().filter_map(|r| r.when.as_ref());
+            out.extend(whens.map(|c| &c.addr));
+            // The ones that name an item are looked at with the repeat.
+            let given = i.takes.iter().flat_map(|r| r.set.iter().chain(&r.then));
+            out.extend(given.map(|g| &g.addr).filter(|a| !a.0.contains('{')));
+            for l in &i.links {
+                out.push(&l.target);
+                out.extend(l.when.iter().map(|c| &c.addr));
+            }
         }
         if let Some(c) = &self.show_if {
             out.push(&c.addr);
@@ -1007,7 +1046,45 @@ impl Control {
         if let Some(z) = &self.zoom {
             out.push(&z.param);
         }
+        if let Some(w) = &self.window {
+            out.extend([&w.low, &w.high]);
+        }
+        if let Some(u) = &self.uses {
+            out.extend(u.when.iter().map(|c| &c.addr));
+            out.extend(u.make.iter().chain(&u.clear).map(|a| &a.addr));
+        }
         out
+    }
+
+    /// Every command it can run by itself or from its rows.
+    pub fn commands(&self) -> impl Iterator<Item = &Command> {
+        let hands = self.interact.iter().flat_map(|i| {
+            let clicks = i.click.iter().filter_map(|r| match &r.action {
+                ClickAction::Run { commands } => Some(commands),
+                _ => None,
+            });
+            let keys = i.keys.iter().flat_map(|k| [&k.commands, &k.release]);
+            clicks.chain(keys).chain([&i.double_click, &i.press])
+        });
+        let rows = match &self.kind {
+            ControlKind::Menu { items, .. } => items.as_slice(),
+            _ => &[],
+        };
+        hands.chain(rows.iter().map(|r| &r.commands)).flatten()
+    }
+
+    /// The param whose value a [`Link`](crate::surface::proto::Link) follows: a handle's height (without
+    /// one, its place across), else what the control is bound to.
+    #[must_use]
+    pub fn leading_param(&self) -> Option<&ParamAddr> {
+        let binding = match &self.kind {
+            ControlKind::Handle { x, y, .. } => y.as_ref().or(x.as_ref()),
+            _ => self.binding.as_ref(),
+        };
+        match binding.map(|b| &b.source) {
+            Some(Source::Param { addr }) => Some(addr),
+            _ => None,
+        }
     }
 
     #[must_use]
@@ -1180,7 +1257,8 @@ impl Control {
                 y_map,
             } => {
                 let bound: Vec<&Binding> = [x, y, wheel].into_iter().flatten().collect();
-                if bound.is_empty() {
+                // A line over a windowed axis has nothing to drag.
+                if bound.is_empty() && self.window.is_none() {
                     issues.push(BindingIssue::Unbound);
                 }
                 for b in bound {

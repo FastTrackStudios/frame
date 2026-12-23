@@ -6,7 +6,7 @@
 //! async glue to a [`SurfaceEngine`](crate::surface::proto::SurfaceEngine) is
 //! [`crate::surface::runtime::sync`].
 
-use std::collections::{BTreeMap, HashMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::hash::{Hash, Hasher};
 use std::sync::{Arc, Mutex};
 
@@ -62,7 +62,9 @@ pub mod text;
 // Drawing the interaction layer: visibility, floating panels, menus.
 mod draw;
 mod fill;
+mod held;
 mod index;
+mod linked;
 pub mod shown;
 // Popovers over time: fades, delays, holding still while used.
 mod presence;
@@ -70,11 +72,14 @@ mod presence;
 mod drawing;
 // Spectrum peaks to grab.
 mod peaks;
+mod placed;
 mod ramp;
 // Vertical ranges over time, and grown by a drag.
 mod transition;
+mod window;
 mod zoom;
 // Shader nodes' live inputs.
+mod carry;
 mod hand_over;
 mod shader_inputs;
 mod tails;
@@ -201,6 +206,8 @@ pub struct Runtime {
     now: std::sync::atomic::AtomicU64,
     /// Ranges that ease ([`crate::surface::proto::Zoom::ease_ms`]), and where each is.
     eased: Vec<crate::surface::proto::Zoom>,
+    /// What controls hold on to of their feeds.
+    held: HashMap<NodeId, held::Held>,
     spans: HashMap<ParamAddr, zoom::Span>,
     /// Canvases whose spectrum's peaks can be grabbed.
     peakers: Vec<NodeId>,
@@ -219,6 +226,8 @@ pub struct Runtime {
     key_ups: bool,
     /// Calls from when no one could be told ([`Self::hand_over`]).
     owed: Vec<EngineCall>,
+    /// The params in a gesture as a notch of the wheel or a key comes in.
+    in_drag: BTreeSet<ParamAddr>,
 }
 
 /// See [`Runtime::ui_mark`].
@@ -250,6 +259,7 @@ impl Runtime {
         let motion = motion::animator(&surface.scene);
         let mut made = Self {
             eased: Vec::new(),
+            held: HashMap::new(),
             spans: HashMap::new(),
             index: index::Index::default(),
             tree_changes: 0,
@@ -289,6 +299,7 @@ impl Runtime {
             tails: None,
             key_ups: false,
             owed: Vec::new(),
+            in_drag: BTreeSet::new(),
         };
         made.list();
         made.fill_shown(&BTreeMap::new());
@@ -435,11 +446,6 @@ impl Runtime {
         }
     }
 
-    /// A screen point in `id`'s box space.
-    fn local(&self, id: NodeId, x: f64, y: f64) -> (f64, f64) {
-        self.to_box.get(&id).map_or((x, y), |t| apply(t, x, y))
-    }
-
     // ── engine → surface ──────────────────────────────────────────────────
 
     /// Every parameter value the runtime holds (engine state plus
@@ -507,6 +513,7 @@ impl Runtime {
                 }
             }
         }
+        self.hold_frame(&frame, t);
         // History plots keep their own ring: a reading (a level, a gain
         // reduction) is pushed; a series (a `History` feed) is the history
         // the engine kept, taken as is.
@@ -706,6 +713,7 @@ impl Runtime {
                 };
                 let n = values.len();
                 let last = (n.max(2) - 1) as f64;
+                let seen = &self.seen_axis(control, x);
                 let mut points: Vec<(f64, f64)> = values
                     .iter()
                     .enumerate()
@@ -714,7 +722,10 @@ impl Runtime {
                             // Log-spaced bins (centred in their slice of the
                             // feed's band), placed on this axis.
                             (Axis::Log { .. }, Some((lo, hi))) => {
-                                x.to_unit(lo * (hi / lo).powf((i as f64 + 0.5) / n as f64))
+                                seen.to_unit(lo * (hi / lo).powf((i as f64 + 0.5) / n as f64))
+                            }
+                            _ if control.window.is_some() => {
+                                seen.to_unit(x.from_unit(i as f64 / last))
                             }
                             _ => i as f64 / last,
                         };
@@ -728,6 +739,9 @@ impl Runtime {
                     if let Some(last) = points.last().copied().filter(|p| p.0 < 1.0) {
                         points.push((1.0, last.1));
                     }
+                }
+                if control.window.is_some() {
+                    window::cut(&mut points);
                 }
                 points
             }
@@ -885,14 +899,21 @@ impl Runtime {
         else {
             return None;
         };
+        let x = &self.seen_axis(control, x);
+        let line = |s: &Series, y: &PlotRange| {
+            let points = s.points.iter();
+            let mut points = points
+                .map(|(px, py)| (x.to_unit(*px), y.to_unit(*py)))
+                .collect();
+            if control.window.is_some() {
+                window::cut(&mut points);
+            }
+            points
+        };
         let all = self.curve_series(provider, inputs, x, control.samples)?;
         let s = pick(&all, series.as_deref())?;
         let y = &self.zoomed_range(control, y);
-        let points: Vec<(f64, f64)> = s
-            .points
-            .iter()
-            .map(|(px, py)| (x.to_unit(*px), y.to_unit(*py)))
-            .collect();
+        let points: Vec<(f64, f64)> = line(s, y);
         let other = control.between.as_ref().map(|b| {
             let name = b.provider.as_deref().unwrap_or(provider);
             let args = if b.inputs.is_empty() {
@@ -902,12 +923,7 @@ impl Runtime {
             };
             let all = self.curve_series(name, args, x, control.samples);
             let s = all.as_ref().and_then(|a| pick(a, b.series.as_deref()));
-            Arc::new(s.map_or_else(Vec::new, |s| {
-                s.points
-                    .iter()
-                    .map(|(px, py)| (x.to_unit(*px), y.to_unit(*py)))
-                    .collect()
-            }))
+            Arc::new(s.map_or_else(Vec::new, |s| line(s, y)))
         });
         let marker = inputs.iter().find(|i| i.name == "marker").and_then(|m| {
             let at = match &m.source {
@@ -916,7 +932,11 @@ impl Runtime {
                 InputSource::Const { value } => Some(*value),
                 InputSource::Feed { .. } => None,
             }?;
-            let u = x.to_unit(at).clamp(0.0, 1.0);
+            let u = x.to_unit(at);
+            if control.window.is_some() && !(0.0..=1.0).contains(&u) {
+                return None;
+            }
+            let u = u.clamp(0.0, 1.0);
             let v = plot::sample(&points, u)?;
             Some((u, v))
         });
@@ -950,6 +970,12 @@ impl Runtime {
 
     /// One handle axis's place (unit), or `None` when it doesn't move.
     fn handle_axis(&self, b: Option<&Binding>, map: &HandleAxis) -> Option<f64> {
+        let u = self.handle_place(b, map, &map.axis)?;
+        Some(u.clamp(0.0, 1.0))
+    }
+
+    /// [`Self::handle_axis`] on `axis`, beyond its ends too.
+    fn handle_place(&self, b: Option<&Binding>, map: &HandleAxis, axis: &Axis) -> Option<f64> {
         if !map.follows(b.is_some()) {
             return None;
         }
@@ -959,7 +985,44 @@ impl Runtime {
         };
         let after: f64 = map.after.iter().filter_map(|a| self.real(a)).sum();
         let bound = bound * self.share(map);
-        Some(map.axis.to_unit(bound + after + map.shift).clamp(0.0, 1.0))
+        Some(axis.to_unit(bound + after + map.shift))
+    }
+
+    /// The unit place across of a handle, beyond the part of its axis that is
+    /// shown too.
+    fn handle_across(&self, control: &Control) -> Option<f64> {
+        let ControlKind::Handle { x, x_map, .. } = &control.kind else {
+            return None;
+        };
+        let axis = self.seen_axis(control, &x_map.axis);
+        let u = self.handle_place(x.as_ref(), x_map, &axis)?;
+        let (first, last) = self.beyond_window(control);
+        Some(u.clamp(first, last))
+    }
+
+    /// The value a handle's height stands for (engineering units).
+    fn height_value(&self, control: &Control) -> Option<f64> {
+        match &control.kind {
+            ControlKind::Handle {
+                y:
+                    Some(Binding {
+                        source: Source::Param { addr },
+                        ..
+                    }),
+                ..
+            } => self.real(addr),
+            _ => None,
+        }
+    }
+
+    /// The unit height (not clamped) a handle has at `value`.
+    fn height_of(&self, control: &Control, value: f64) -> Option<f64> {
+        let ControlKind::Handle { y_map, .. } = &control.kind else {
+            return None;
+        };
+        let after: f64 = y_map.after.iter().filter_map(|a| self.real(a)).sum();
+        let axis = self.zoomed_axis(control, &y_map.axis);
+        Some(axis.to_unit(value * self.share(y_map) + after + y_map.shift))
     }
 
     /// A handle's unit point in its parent (`None` per unmoving axis).
@@ -974,8 +1037,10 @@ impl Runtime {
             axis: self.zoomed_axis(control, &y_map.axis),
             ..y_map.clone()
         };
+        let across = &self.seen_axis(control, &x_map.axis);
         Some((
-            self.handle_axis(x.as_ref(), x_map),
+            self.handle_place(x.as_ref(), x_map, across)
+                .map(|u| u.clamp(0.0, 1.0)),
             self.handle_axis(y.as_ref(), y_map),
         ))
     }
@@ -1028,7 +1093,7 @@ impl Runtime {
         self.hit_box_of(id, self.surface.controls.get(&id)?)
     }
 
-    fn hit_box_of(&self, id: NodeId, control: &Control) -> Option<Bounds> {
+    pub(super) fn hit_box_of(&self, id: NodeId, control: &Control) -> Option<Bounds> {
         let b = *self.boxes.get(&id)?;
         let Some(uv) = self.handle_uv(control) else {
             return Some(b);
@@ -1064,6 +1129,10 @@ impl Runtime {
                 let y_map = &HandleAxis {
                     axis: self.zoomed_axis(control, &y_map.axis),
                     ..y_map.clone()
+                };
+                let x_map = &HandleAxis {
+                    axis: self.seen_axis(control, &x_map.axis),
+                    ..x_map.clone()
                 };
                 for (b, map, unit) in [(x, x_map, u), (y, y_map, v)] {
                     let Some(
@@ -1174,11 +1243,12 @@ impl Runtime {
                 0.0
             };
         let level = m.map_or(sense.rest_db(), |m| m.level_db(t)) + offset;
-        let peak = m.map(|m| m.peak_hold_db(t) + offset);
+        let held = self.held_value(id, control, t).map(|v| v + offset);
+        let peak = held.or_else(|| m.map(|m| m.peak_hold_db(t) + offset));
         let fmt = control.format.clone().unwrap_or_default();
         // A bar reads its held peak; a needle its level. Before data the
         // text stays as authored (a placeholder).
-        let shown = if matches!(control.kind, ControlKind::Meter { .. }) {
+        let shown = if held.is_some() || matches!(control.kind, ControlKind::Meter { .. }) {
             peak
         } else {
             m.map(|_| level)
@@ -1202,8 +1272,9 @@ impl Runtime {
             return Some(id);
         }
         let root = self.surface.scene.root;
+        let moved = self.moved_now();
         let under = |id: NodeId, c: &Control| {
-            let (x, y) = self.local(id, x, y);
+            let (x, y) = self.local_among(id, x, y, &moved);
             c.kind.is_input()
                 && self.hit_box_of(id, c).is_some_and(|b| {
                     x >= b.x && y >= b.y && x <= b.x + b.width && y <= b.y + b.height
@@ -1212,7 +1283,8 @@ impl Runtime {
         };
         // Handles are drawn over a docked panel, and hit first.
         self.topmost(root, false, &|id, c| {
-            matches!(c.kind, ControlKind::Handle { .. }) && under(id, c)
+            (matches!(c.kind, ControlKind::Handle { .. }) || self.index.carried.contains(&id))
+                && under(id, c)
         })
         .or_else(|| self.hit_floating_where(x, y, true))
         .or_else(|| self.topmost(root, false, &under))
@@ -1255,6 +1327,42 @@ impl Runtime {
     /// Feed input to one control directly (focused keyboard input, a mapped
     /// hardware footswitch, wheel over a hovered control).
     pub fn feed(&mut self, id: NodeId, input: Input, t: f64) -> Vec<EngineCall> {
+        // A notch or a key while a param is dragged is a part of that drag.
+        if matches!(input, Input::Wheel { .. } | Input::Key { .. }) {
+            self.in_drag.clone_from(self.coalescer.open());
+        }
+        let mut calls = Vec::new();
+        match input {
+            // (A reset is of this one alone.)
+            Input::Down { .. } | Input::DoubleClick => calls = self.unlink(id, t),
+            _ => {}
+        }
+        if matches!(input, Input::Down { .. }) {
+            calls.extend(self.take_over(id, t));
+        }
+        if let Input::Down { mods, .. } | Input::Wheel { mods, .. } | Input::Key { mods, .. } =
+            input
+            && !self.leads(id)
+        {
+            self.link(id, ui::chord(mods));
+        }
+        calls.extend(self.feed_one(id, input, t));
+        if self.leads(id) {
+            let drags = self.gestures.get(&id).is_some_and(Gesture::is_active);
+            // A press that resets moves this one alone.
+            if drags || !matches!(input, Input::Down { .. }) {
+                self.follow_links(id, t, &mut calls);
+            }
+            // What is not a drag is over at once.
+            if !drags {
+                calls.extend(self.unlink(id, t));
+            }
+        }
+        self.in_drag.clear();
+        calls
+    }
+
+    fn feed_one(&mut self, id: NodeId, input: Input, t: f64) -> Vec<EngineCall> {
         let Some(control) = self.surface.controls.get(&id).cloned() else {
             return Vec::new();
         };
@@ -1282,6 +1390,12 @@ impl Runtime {
             }
             other => other,
         };
+        if let Input::Wheel { notches, mods } = input
+            && control.window.is_some()
+            && let Some(calls) = self.wheel_window(id, notches, mods, t)
+        {
+            return calls;
+        }
         if let Some((u, v)) = self.handle_uv(&control) {
             let area = self.handle_area(id);
             // An unmoving axis drags nothing; start it mid-way.
@@ -1491,6 +1605,11 @@ impl Runtime {
         let Source::Param { addr } = &b.source else {
             return;
         };
+        let phase = if self.in_drag.contains(addr) {
+            EditPhase::Change
+        } else {
+            phase
+        };
         let mut value = b.to_target(position);
         // A stepped param lands on its detents: a 3-way switch never sits
         // between positions, even mid-drag.
@@ -1574,6 +1693,7 @@ impl Runtime {
                     ) => self.stream_value(sid, Some(*c)),
                     _ => None,
                 };
+                let latest = self.held_value(id, control, t).or(latest);
                 let fmt = control.format.clone().unwrap_or_default();
                 return ControlState {
                     trace,
@@ -1666,12 +1786,14 @@ impl Runtime {
                     StreamKind::Scalar { range } => Some(range.clone()),
                     _ => None,
                 });
+                let held = self.held_value(id, control, t);
                 ControlState {
                     position: match (&range, v) {
                         (Some(r), Some(v)) => r.to_normalized(v),
                         _ => 0.0,
                     },
-                    value_text: v.map(|v| match (range, &control.format) {
+                    peak: range.as_ref().zip(held).map(|(r, v)| r.to_normalized(v)),
+                    value_text: held.or(v).map(|v| match (range, &control.format) {
                         (Some(r), Some(f)) => r.format_as(v, f),
                         (Some(r), None) => r.format(v),
                         (None, Some(f)) => crate::surface::proto::Range::linear(
@@ -1731,6 +1853,7 @@ impl Runtime {
             || !self.owed.is_empty()
             || !self.meters.is_empty()
             || !self.histories.is_empty()
+            || self.held_falling()
             || self.motion_animating()
             || self.ui.edit.is_some()
             || self.reads_clock()

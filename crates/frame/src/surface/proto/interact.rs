@@ -125,6 +125,96 @@ pub struct DragRule {
     pub when: Option<Condition>,
 }
 
+/// How the rest of a selection goes along with the handle being dragged.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, Facet)]
+#[repr(u8)]
+pub enum GroupMode {
+    /// All by the same distance.
+    #[default]
+    Travel,
+    /// Sideways the same; their height by proportion, so two gains keep
+    /// their ratio (one that starts at 0 stays there). A grabbed handle that
+    /// starts at 0 has no proportion: all go the same distance.
+    Scale,
+}
+
+/// A second param that goes along while this control is dragged, or turned
+/// by the wheel or the keyboard: from where it stood, by `by` times as much
+/// as this one's value has moved (engineering units), so 1 is the same way and
+/// -1 the opposite way. A handle's value is its `y` (without one, its `x`).
+/// Every selected handle dragged along takes its own links with it. A reset
+/// moves only what is reset.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Facet)]
+pub struct Link {
+    pub target: ParamAddr,
+    pub by: f64,
+    /// Only for a drag begun (or a wheel turned) with these keys; without
+    /// it, always.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[facet(default)]
+    pub chord: Option<Chord>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[facet(default)]
+    pub when: Option<Condition>,
+}
+
+/// In the addresses of a [`TakeRule`]: the index of the item it takes.
+pub const ITEM_INDEX: &str = "{item}";
+
+/// In the addresses of a [`TakeRule`]: the value that is carried.
+pub const CARRIED: &str = "{carried}";
+
+/// What a drag from this control brings to a control that
+/// [takes](TakeRule) it: a source pulled onto what it is to move. Pressed and
+/// let go without a drag, the control is clicked as ever.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Facet)]
+pub struct Carry {
+    /// What kind of thing it is; only a rule of the same kind takes it.
+    pub kind: String,
+    /// The number it stands for: `"3"`, or `"{n}"` for the item's own.
+    pub value: String,
+}
+
+impl Carry {
+    #[must_use]
+    pub fn number(&self) -> Option<f64> {
+        self.value.parse().ok().filter(|v: &f64| v.is_finite())
+    }
+}
+
+/// One value a [`TakeRule`] sets.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Facet)]
+pub struct Give {
+    /// `{item}` in it is the index of the item taken, `{carried}` the value
+    /// that was carried, `{n}` this control's own item.
+    pub addr: ParamAddr,
+    /// In engineering units; without it, the value that was carried.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[facet(default)]
+    pub value: Option<f64>,
+}
+
+/// What happens when something carried is let go over this control.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Facet)]
+pub struct TakeRule {
+    pub kind: String,
+    /// The [`Repeat`](crate::surface::proto::ControlKind::Repeat) whose next
+    /// free item becomes the connection. An item in use that has all of `set`
+    /// already is that connection: nothing is added.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[facet(default)]
+    pub repeat: Option<Uuid>,
+    /// What makes the connection: which source, which target.
+    pub set: Vec<Give>,
+    /// What else a new one starts with.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[facet(default)]
+    pub then: Vec<Give>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[facet(default)]
+    pub when: Option<Condition>,
+}
+
 /// The wheel over a handle, with `chord` held (and `when` true), turns
 /// `target` by `step` position units a notch (a stepped param moves a whole
 /// detent). The first matching rule wins; none = the handle's own `wheel`.
@@ -257,6 +347,10 @@ pub enum Command {
     Add,
     /// Step a choice to its previous option, wrapping.
     CycleBack { addr: ParamAddr },
+    /// Let go of what the control `node` holds
+    /// ([`Control::hold`](crate::surface::proto::Control)): it starts again
+    /// from the next reading.
+    Restart { node: Uuid },
 }
 
 /// A test of a param's value in engineering units (option index, 0/1, the
@@ -358,6 +452,58 @@ impl Zoom {
     }
 }
 
+/// The part of a horizontal axis that is shown: from the value of `low` to
+/// that of `high` (in the axis's units, Hz), both params, so a host keeps and
+/// automates them like any other. Give the same one to every control over
+/// that axis: canvases, curves, plots and handles. Where the two are missing,
+/// alike or the wrong way round, all of the axis is shown.
+///
+/// A handle outside it is neither drawn nor pressed; the line of a grid is a
+/// handle without a binding whose `x_map.shift` is its frequency.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Facet)]
+pub struct Window {
+    pub low: ParamAddr,
+    pub high: ParamAddr,
+    /// The narrowest it gets, as a share of the axis (of its octaves, where
+    /// it is a frequency's).
+    #[serde(default = "least")]
+    #[facet(default = least())]
+    pub least: f64,
+    /// On a canvas: the wheel with these keys makes it narrower or wider
+    /// about the pointer.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[facet(default)]
+    pub wheel: Option<Chord>,
+    /// On a canvas: the wheel with these keys moves it along.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[facet(default)]
+    pub pan: Option<Chord>,
+    /// On a canvas: a drag with these keys moves it along, and up or down
+    /// makes it narrower or wider. A double-click with them shows all of it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[facet(default)]
+    pub drag: Option<Chord>,
+}
+
+fn least() -> f64 {
+    0.05
+}
+
+impl Window {
+    /// A window that only follows its params.
+    #[must_use]
+    pub fn new(low: impl Into<String>, high: impl Into<String>) -> Self {
+        Self {
+            low: ParamAddr::new(low),
+            high: ParamAddr::new(high),
+            least: least(),
+            wheel: None,
+            pan: None,
+            drag: None,
+        }
+    }
+}
+
 /// Everything a control does beyond its kind's gesture. All optional.
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize, Facet)]
 pub struct Interact {
@@ -417,6 +563,19 @@ pub struct Interact {
     #[serde(default)]
     #[facet(default)]
     pub slop: f64,
+    /// Dragged with others that are selected.
+    #[serde(default)]
+    #[facet(default)]
+    pub group: GroupMode,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[facet(default)]
+    pub links: Vec<Link>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[facet(default)]
+    pub carries: Option<Carry>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[facet(default)]
+    pub takes: Vec<TakeRule>,
 }
 
 impl Interact {
@@ -544,6 +703,12 @@ pub struct MenuItem {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[facet(default)]
     pub enabled: Option<Condition>,
+    /// Opened on an item that is selected, it runs for every selected one: a
+    /// toggle or a choice puts them all where it puts the one it was opened
+    /// on, `Remove` takes all of them away.
+    #[serde(default)]
+    #[facet(default)]
+    pub each: bool,
 }
 
 impl MenuItem {
@@ -557,7 +722,15 @@ impl MenuItem {
             check: None,
             submenu: None,
             enabled: None,
+            each: false,
         }
+    }
+
+    /// This row, run for every selected item.
+    #[must_use]
+    pub fn for_each(mut self) -> Self {
+        self.each = true;
+        self
     }
 
     #[must_use]

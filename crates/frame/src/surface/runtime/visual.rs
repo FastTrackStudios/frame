@@ -233,6 +233,9 @@ pub fn control_ops(
             | SlotRole::Marquee
             | SlotRole::Highlight
             | SlotRole::Tint
+            | SlotRole::Takes
+            | SlotRole::TakesOver
+            | SlotRole::CarryLine
             | SlotRole::On
             | SlotRole::Off => crate::surface::runtime::visual_ui::slot_ops(
                 &mut ops,

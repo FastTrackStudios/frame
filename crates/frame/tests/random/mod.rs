@@ -545,3 +545,157 @@ pub fn moving_hand() -> Hand {
     let on_off = ["z/show", "z/u1", "z/u2", "z/u3"];
     Hand::of(&moving_catalog(), (800.0, 400.0), &["z/a", "z/b"], &on_off)
 }
+
+/// An EQ face whose axis is a window, whose handles take others along and
+/// scale together, with a source to drag onto a knob that moves, items that
+/// are there by their values, and a meter that holds. Four variants of it.
+pub fn busy_face(variant: usize) -> String {
+    let link = |target: &str, by: f64| Link {
+        target: ParamAddr::new(target),
+        by,
+        chord: None,
+        when: None,
+    };
+    let (mut canvas, mut handle) = (canvas(), handle());
+    let window = Window::new("ui/low", "ui/high");
+    canvas.window = Some(Window {
+        drag: Some(Chord::OPTION),
+        wheel: Some(Chord::NONE),
+        ..window.clone()
+    });
+    handle.window = Some(window);
+    let rules = handle.interact.as_mut().unwrap();
+    if variant.is_multiple_of(2) {
+        rules.group = GroupMode::Scale;
+    }
+    rules.links = vec![
+        link("eq/b{n}_q", -0.3),
+        link("eq/b1_gain", 1.0),
+        link("eq/b2_gain", -1.0),
+    ];
+    let part = |i: u128, look: &str| {
+        let look = format!("{look} fill=\"#80a0c0\"");
+        el("Frame", id(i), &look, None, "")
+    };
+    let source = Control::new(ControlKind::knob())
+        .bound(Binding::param("z/a"))
+        .slot(SlotRole::Needle, id(401))
+        .slot(SlotRole::CarryLine, id(402))
+        .interacting(Interact {
+            carries: Some(Carry {
+                kind: "source".into(),
+                value: "3".into(),
+            }),
+            links: vec![link("z/b", 1.0)],
+            // (One of them only.)
+            double_click: match variant {
+                1 => vec![Command::Cycle {
+                    addr: ParamAddr::new("z/v3"),
+                }],
+                _ => Vec::new(),
+            },
+            ..Interact::default()
+        });
+    let knob = Control::new(ControlKind::knob())
+        .bound(Binding::param("z/b"))
+        .slot(SlotRole::Needle, id(404))
+        .interacting(Interact {
+            takes: vec![TakeRule {
+                kind: "source".into(),
+                repeat: Some(id(410)),
+                set: vec![Give {
+                    addr: ParamAddr::new("z/v{item}"),
+                    value: Some(1.0),
+                }],
+                then: Vec::new(),
+                when: None,
+            }],
+            links: vec![link("z/a", 1.0)],
+            ..Interact::default()
+        });
+    let mut items = Control::new(ControlKind::Repeat {
+        first: 1,
+        count: 3,
+        used: None,
+    });
+    items.uses = Some(Uses {
+        when: vec![Condition::on("z/v{n}")],
+        make: vec![Assign::new("z/v{n}", 1.0)],
+        clear: vec![Assign::new("z/v{n}", 0.0)],
+    });
+    let mut meter = Control::new(ControlKind::Meter {
+        orientation: Orientation::Vertical,
+    })
+    .bound(Binding::stream("m/gr"))
+    .slot(SlotRole::Fill, id(421))
+    .slot(SlotRole::PeakHold, id(422));
+    meter.hold = Some(Hold {
+        hold_ms: 50.0,
+        fall: 10.0,
+        lowest: true,
+    });
+    let line = "name=\"line\" w=60 h=60 stroke=\"#ffffff\"";
+    let of_source = part(401, "name=\"turn\" w=2 h=6") + &part(402, line);
+    let sinks = moved("y", "norm(z/b)", 60.0, "");
+    let turns = moved("rotate", "norm(z/a)", 90.0, "");
+    let of_meter = part(421, "name=\"bar\" w=10 h=100") + &part(422, "name=\"top\" w=10 h=2");
+    let extra = [
+        el(
+            "Frame",
+            id(400),
+            "name=\"source\" x=20 y=20 w=60 h=60",
+            Some(&source),
+            &of_source,
+        ),
+        el(
+            "Frame",
+            id(403),
+            &format!("name=\"knob\" x=120 y=20 w=60 h=60 motion={{[{sinks},{turns}]}}"),
+            Some(&knob),
+            &part(404, "name=\"needle\" w=2 h=6"),
+        ),
+        el(
+            "Frame",
+            id(420),
+            "name=\"meter\" x=200 w=10 h=100",
+            Some(&meter),
+            &of_meter,
+        ),
+        el(
+            "Frame",
+            id(410),
+            "name=\"slot {n}\" x=300 w=60 h=60",
+            Some(&items),
+            "",
+        ),
+    ]
+    .concat();
+    let face = eq_face(&canvas, &handle, &panel(), &extra);
+    if variant >= 2 {
+        face.replace("x=300 w=60", "x=330 w=60")
+    } else {
+        face
+    }
+}
+
+/// The params and feeds of [`busy_face`].
+pub fn busy_catalog() -> Catalog {
+    let mut c = moving_catalog();
+    for a in ["z/v1", "z/v2", "z/v3"] {
+        let unit = Range::linear(0.0, 1.0, Unit::None);
+        c.params
+            .push(ParamInfo::new(a, a, unit).with_default_real(0.0));
+    }
+    for (a, at) in [("ui/low", 20.0), ("ui/high", 20_000.0)] {
+        let hz = Range::log(20.0, 20_000.0, Unit::Hz);
+        c.params
+            .push(ParamInfo::new(a, a, hz).with_default_real(at));
+    }
+    c
+}
+
+pub fn busy_hand() -> Hand {
+    let on_off = ["z/v1", "z/v2", "z/v3"];
+    let often = ["z/a", "z/b", "ui/low", "ui/high"];
+    Hand::of(&busy_catalog(), (800.0, 400.0), &often, &on_off)
+}

@@ -166,6 +166,43 @@ fn a_meter_in_a_panel_reads_the_item_the_panel_is_on() {
 }
 
 #[test]
+fn what_a_reading_holds_is_the_items_own() {
+    let mut meter = Control::new(ControlKind::Meter {
+        orientation: Orientation::Vertical,
+    })
+    .bound(Binding::stream("t/gr{n}"))
+    .slot(SlotRole::Value, TEXT);
+    meter.hold = Some(Hold {
+        hold_ms: 1000.0,
+        fall: 0.0,
+        lowest: false,
+    });
+    let text = format!("<Text id=\"{TEXT}\" name=\"v\" w=60 h=20>-</Text>");
+    let look = "name=\"meter\" x=120 w=60 h=20";
+    let mut ui = with_panel(&el("Frame", METER, look, Some(&meter), &text));
+    let said = |ui: &Ui| {
+        let s = ui.frame();
+        let NodeKind::Text(t) = &s.node(NodeId(TEXT)).unwrap().kind else {
+            panic!("no text");
+        };
+        t.characters.clone()
+    };
+    show(&mut ui, 1);
+    let nothing = said(&ui);
+    feed(&mut ui, "t/gr1", &[-5.0]);
+    feed(&mut ui, "t/gr1", &[-9.0]);
+    assert!(said(&ui).contains('5'), "{}", said(&ui));
+    show(&mut ui, 2);
+    assert_eq!(said(&ui), nothing);
+    feed(&mut ui, "t/gr2", &[-20.0]);
+    assert!(said(&ui).contains("20"), "{}", said(&ui));
+    // Back again, it starts anew.
+    show(&mut ui, 1);
+    feed(&mut ui, "t/gr1", &[-12.0]);
+    assert!(said(&ui).contains("12"), "{}", said(&ui));
+}
+
+#[test]
 fn a_history_in_a_panel_is_the_items_own() {
     let history = |feed: &str| {
         Control::new(ControlKind::Plot {

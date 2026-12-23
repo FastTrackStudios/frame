@@ -31,8 +31,8 @@ use std::collections::{BTreeMap, HashMap};
 use crate::document::proto::{Color, Node, NodeId, PaintKind, Scene};
 use crate::render::LayoutBox;
 use crate::surface::proto::{
-    BUILTIN_CURVES, BUILTIN_FITS, Catalog, Chord, Control, ControlKind, CurveInput, MidiMessage,
-    SlotRole, Source,
+    BUILTIN_CURVES, BUILTIN_FITS, Catalog, Chord, Command, Control, ControlKind, CurveInput,
+    ITEM_INDEX, MidiMessage, ParamAddr, SlotRole, Source,
 };
 use facet::Facet;
 use serde::{Deserialize, Serialize};
@@ -330,9 +330,109 @@ impl Cx<'_> {
         }
     }
 
+    /// Items that are there by their values can be made and taken away.
+    fn uses(&mut self, node: &Node, control: &Control) {
+        let (Some(u), ControlKind::Repeat { used: None, .. }) = (&control.uses, &control.kind)
+        else {
+            return;
+        };
+        if !u.clears() {
+            self.push(
+                Severity::Warning,
+                "repeat-uses",
+                node,
+                "an item taken away may still be used".into(),
+                "give `uses.clear` a value for every address in `when` that ends it".into(),
+            );
+        }
+        if !u.makes() {
+            self.push(
+                Severity::Info,
+                "repeat-uses",
+                node,
+                "adding an item does not make it used by itself".into(),
+                "give `uses.make` a value one of `when` holds for, or let the add set it".into(),
+            );
+        }
+    }
+
+    /// What is carried has somewhere to go, and what takes it sets params
+    /// there are.
+    fn carries(&mut self, node: &Node, control: &Control) {
+        let Some(i) = &control.interact else {
+            return;
+        };
+        if let Some(c) = &i.carries {
+            let taken = self.scene.nodes.values().any(|n| {
+                let i = n.control.as_ref().and_then(|c| c.interact.as_ref());
+                i.is_some_and(|i| i.takes.iter().any(|r| r.kind == c.kind))
+            });
+            if !taken {
+                self.push(
+                    Severity::Warning,
+                    "carry",
+                    node,
+                    format!("nothing takes the `{}` it carries", c.kind),
+                    "give a control a `takes` of that kind".into(),
+                );
+            }
+        }
+        for r in &i.takes {
+            let Some(repeat) = r.repeat.map(NodeId) else {
+                continue;
+            };
+            self.repeats(node, "connects in", repeat);
+            let of = self.scene.node(repeat).and_then(|n| n.control.as_ref());
+            let Some(ControlKind::Repeat { first, .. }) = of.map(|c| &c.kind) else {
+                continue;
+            };
+            let first = first.to_string();
+            let given = r.set.iter().chain(&r.then);
+            let unknown: Vec<String> = given
+                .map(|g| g.addr.0.replace(ITEM_INDEX, &first))
+                .filter(|a| !a.contains('{'))
+                .filter(|a| self.catalog.param(&ParamAddr::new(a.clone())).is_none())
+                .collect();
+            for a in unknown {
+                self.push(
+                    Severity::Error,
+                    "carry",
+                    node,
+                    format!("it sets `{a}`, which is no param"),
+                    "write the address with `{item}` where the item's index goes".into(),
+                );
+            }
+        }
+    }
+
+    /// `Restart` names a control that holds something.
+    fn restarts(&mut self, node: &Node, control: &Control) {
+        for named in control.commands().filter_map(|c| match c {
+            Command::Restart { node } => Some(NodeId(*node)),
+            _ => None,
+        }) {
+            let held = |s: &Self| {
+                let at = s.scene.node(named).and_then(|n| n.control.as_ref());
+                at.is_some_and(|c| c.hold.is_some())
+            };
+            if self.names(node, "restarts", named) && !held(self) {
+                self.push(
+                    Severity::Error,
+                    "behavior-node",
+                    node,
+                    format!("it restarts {named}, which holds nothing"),
+                    "name the control that has a `hold`".into(),
+                );
+            }
+        }
+    }
+
     fn behaviors(&mut self, node: &Node, control: &Control) {
+        self.uses(node, control);
         self.transition(node, control);
         self.hands(node, control);
+        self.restarts(node, control);
+        self.carries(node, control);
         if let ControlKind::Handle { x_map, y_map, .. } = &control.kind
             && x_map.scale.iter().chain(&y_map.scale).any(|s| s.by == 0.0)
         {

@@ -42,6 +42,10 @@ impl Runtime {
             .into_iter()
             .filter(|((id, _, _), _)| kept.contains(id))
             .collect();
+        next.held = take(&mut self.held)
+            .into_iter()
+            .filter(|(id, _)| kept.contains(id))
+            .collect();
         next.local_positions = take(&mut self.local_positions)
             .into_iter()
             .filter(|(id, _)| kept.contains(id))

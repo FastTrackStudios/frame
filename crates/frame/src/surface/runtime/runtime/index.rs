@@ -68,6 +68,11 @@ pub(super) struct Index {
     pub(super) reaching: Vec<NodeId>,
     /// Nodes that are a handle or hold one.
     pub(super) handled: HashSet<NodeId>,
+    /// Handles that hold controls, and the controls they hold.
+    pub(super) carriers: HashSet<NodeId>,
+    pub(super) carried: HashSet<NodeId>,
+    /// A control may be drawn elsewhere than it is laid out.
+    pub(super) movers: bool,
     /// Some node draws another part of the document.
     pub(super) instances: bool,
     /// Nodes with a shader, and `Curve` controls.
@@ -95,7 +100,7 @@ impl Index {
         let scene = &surface.scene;
         let mut out = Self::default();
         for (template, t) in &expansion.templates {
-            if t.used.is_some() {
+            if t.conditional() {
                 let items = t.instances.iter();
                 out.items
                     .extend(items.map(|(n, root)| (*root, (*template, *n))));
@@ -109,6 +114,7 @@ impl Index {
         }
         for id in scene.walk(scene.root) {
             if let Some(n) = scene.node(id) {
+                out.movers |= n.motion.iter().any(|m| m.target.places());
                 if n.shader.is_some() {
                     out.shaders.push(id);
                 }
@@ -125,6 +131,17 @@ impl Index {
             }
         }
         for (id, c) in &surface.controls {
+            let mut at = scene.node(*id).and_then(|n| n.parent);
+            while let Some(n) = at {
+                let holds = surface.controls.get(&n);
+                if c.kind.is_input()
+                    && holds.is_some_and(|c| matches!(c.kind, ControlKind::Handle { .. }))
+                {
+                    out.carriers.insert(n);
+                    out.carried.insert(*id);
+                }
+                at = scene.node(n).and_then(|n| n.parent);
+            }
             let mut reaches = false;
             for s in &c.slots {
                 let node = NodeId(s.node);
@@ -147,6 +164,7 @@ impl Index {
                 }
             }
         }
+        out.movers |= !out.carriers.is_empty();
         out
     }
 
