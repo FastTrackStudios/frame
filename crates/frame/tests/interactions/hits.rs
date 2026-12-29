@@ -333,3 +333,93 @@ fn a_pad_that_turned_reads_its_axes_as_it_is_seen() {
     near(ui.real("fx/a"), 0.25, 1e-6);
     near(ui.real("fx/b"), 0.5, 1e-6);
 }
+
+#[test]
+fn not_a_handle_under_what_covers_it() {
+    let handle = Control::new(ControlKind::Handle {
+        x: Some(Binding::param("fx/a")),
+        y: None,
+        wheel: None,
+        x_map: HandleAxis::new(Axis::Linear { min: 0.0, max: 1.0 }),
+        y_map: HandleAxis::new(Axis::Linear { min: 0.0, max: 1.0 }),
+    });
+    let handle = el(
+        "Frame",
+        KNOB,
+        "name=\"handle\" w=20 h=20",
+        Some(&handle),
+        "",
+    );
+    let mut shut = Control::new(ControlKind::Button {
+        mode: ButtonMode::Trigger,
+    });
+    shut.show_if = Some(Condition::on("ui/out"));
+    let cover = el(
+        "Frame",
+        DRAWER,
+        "name=\"cover\" w=200 h=200",
+        Some(&shut),
+        "",
+    );
+    let markup = page(&el(
+        "Frame",
+        id(10),
+        "name=\"face\" w=200 h=200",
+        None,
+        &format!("{handle}{cover}"),
+    ));
+    let mut ui = Ui::new(&markup, catalog());
+    ui.set("fx/a", 0.5);
+    for (open, found) in [(0.0, KNOB), (1.0, DRAWER)] {
+        ui.set("ui/out", open);
+        let _ = ui.frame();
+        assert_eq!(ui.rt.hit(100.0, 10.0), Some(NodeId(found)));
+    }
+}
+
+#[test]
+fn a_band_under_its_panel_is_seen_and_caught_unless_the_panel_stands_over_it() {
+    for (over, placement) in [
+        (false, Placement::DockBottom),
+        (true, Placement::DockBottomOver),
+    ] {
+        let mut docked = panel();
+        if let ControlKind::Popover { placement: p, .. } = &mut docked.kind {
+            *p = placement;
+        }
+        let mut ui = Ui::new(&eq_face(&canvas(), &handle(), &docked, ""), eq_catalog());
+        ui.band(1, 1000.0, 0.0);
+        let (x, y) = ui.middle("handle 1");
+        ui.click(x, y);
+        settle(&mut ui);
+        let place = ui.panel().expect("its panel is up");
+        // Down to where the panel is: it stays on the edge it is docked to.
+        ui.band(1, 1000.0, -11.0);
+        settle(&mut ui);
+        assert_eq!(ui.panel(), Some(place));
+        let (x, y) = ui.middle("handle 1");
+        assert!(y > place.1, "the handle isn't under the panel");
+        let caught = ui.rt.hit(x, y);
+        assert_eq!(caught == Some(ui.instance("handle 1")), !over);
+        let scene = ui.frame();
+        let drawn = scene.walk(scene.root);
+        let at = |id: NodeId| drawn.iter().position(|d| *d == id).unwrap();
+        assert_eq!(at(ui.instance("panel")) > at(ui.instance("handle 1")), over);
+    }
+}
+
+#[test]
+fn a_marquee_onto_the_panel_of_the_band_it_lets_go_of_closes_it() {
+    let mut ui = Ui::new(&eq_face(&canvas(), &handle(), &panel(), ""), eq_catalog());
+    ui.band(1, 1000.0, 6.0);
+    let (x, y) = ui.middle("handle 1");
+    ui.click(x, y);
+    settle(&mut ui);
+    let (px, py, _) = ui.panel().expect("its panel is up");
+    ui.press(px + 100.0, py - 30.0);
+    ui.drag_to(px + 100.0, py + 30.0, 4);
+    ui.release();
+    settle(&mut ui);
+    assert!(ui.rt.selection().is_empty());
+    assert_eq!(ui.panel(), None);
+}

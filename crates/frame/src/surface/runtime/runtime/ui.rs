@@ -359,10 +359,16 @@ impl Runtime {
         self.real(&cond.addr).is_some_and(|v| cond.test(v))
     }
 
-    /// Whether a control is not there now: its `show_if` fails, or it stands
-    /// outside its window.
+    /// Whether a control is not there now: its `show_if` fails, another item
+    /// than its own is the active one, or it stands outside its window.
     pub(super) fn put_away(&self, id: NodeId, c: &Control) -> bool {
-        c.show_if.as_ref().is_some_and(|cond| !self.holds(cond)) || self.out_of_window(id, c)
+        let passive = |repeat| {
+            let own = self.expansion.item_of(id).map(|(_, n)| (NodeId(repeat), n));
+            own.is_none() || own != self.ui.active
+        };
+        c.show_if.as_ref().is_some_and(|cond| !self.holds(cond))
+            || c.while_active.is_some_and(passive)
+            || self.out_of_window(id, c)
     }
 
     /// Whether node `id` is drawn: not in a template, not in an unused
@@ -600,7 +606,7 @@ impl Runtime {
             width: f64::MAX / 2.0,
             height: f64::MAX / 2.0,
         });
-        if matches!(placement, Placement::DockBottom | Placement::DockTop) {
+        if placement.is_docked() {
             // Docked to the anchor's area: a handle's plot, else the stage.
             let area = if self
                 .surface
@@ -654,7 +660,10 @@ impl Runtime {
     pub(crate) fn track_docked(&mut self, at: Option<(f64, f64)>, t: f64) {
         self.ui.clock = t;
         let mut docked: Vec<NodeId> = self.index.popovers.clone();
-        docked.retain(|id| self.is_docked(*id));
+        docked.retain(|id| {
+            let control = self.surface.controls.get(id);
+            control.is_some_and(|c| matches!(c.kind, ControlKind::Popover { placement, .. } if placement.is_docked()))
+        });
         docked.sort_unstable();
         let mut under = None;
         for id in docked {
@@ -722,7 +731,7 @@ impl Runtime {
         self.hit_floating_where(x, y, false)
     }
 
-    /// Whether popover `id` is docked (drawn under its area's handles).
+    /// Whether popover `id` is docked under its area's handles.
     pub(crate) fn is_docked(&self, id: NodeId) -> bool {
         self.surface.controls.get(&id).is_some_and(|c| {
             matches!(
@@ -860,6 +869,28 @@ impl Runtime {
         self.update_active();
     }
 
+    /// Select the item of `item`'s repeat after it (or before it) that is
+    /// there, round and round.
+    fn select_beside(&mut self, (template, n): (NodeId, u32), back: bool) {
+        let there = |id: &NodeId| {
+            let (of, k) = self.expansion.item_of(*id)?;
+            (of == template && k != n && self.selectable(*id)).then_some((k, *id))
+        };
+        let others: Vec<(u32, NodeId)> = self.surface.controls.keys().filter_map(there).collect();
+        let next = if back {
+            let lower = others.iter().filter(|(k, _)| *k < n).max();
+            lower.or_else(|| others.iter().max())
+        } else {
+            let higher = others.iter().filter(|(k, _)| *k > n).min();
+            higher.or_else(|| others.iter().min())
+        };
+        if let Some((k, id)) = next.copied() {
+            // The panel under the pointer goes on to it.
+            self.ui.active = Some((template, k));
+            self.select(&[id]);
+        }
+    }
+
     pub fn clear_selection(&mut self) {
         self.ui.selected.clear();
         self.update_active();
@@ -954,7 +985,10 @@ impl Runtime {
         let holder = self
             .menu_holder()
             .filter(|r| self.expansion.contexts.contains_key(r));
-        let over_context = over_context.or(holder);
+        // A marquee only passes over it.
+        let over_context = over_context
+            .filter(|_| self.ui.marquee.is_none())
+            .or(holder);
         let next = item(self.captured.filter(handle))
             .or_else(|| item(self.ui.hover.filter(handle).filter(|_| holder.is_none())))
             .or_else(|| {
@@ -1111,6 +1145,11 @@ impl Runtime {
                     }
                     items.extend(item);
                     calls.extend(self.remove_items(&items, t));
+                }
+                Command::SelectNext | Command::SelectBefore => {
+                    if let Some(item) = item {
+                        self.select_beside(item, matches!(c, Command::SelectBefore));
+                    }
                 }
                 Command::Edit { node } => {
                     self.begin_edit(self.named(*node, item), true);
@@ -2315,7 +2354,11 @@ impl Runtime {
                     })
                 }
                 // There is one of these, whatever it was opened on.
-                Command::Invoke { .. } | Command::Edit { .. } | Command::Add => None,
+                Command::Invoke { .. }
+                | Command::Edit { .. }
+                | Command::Add
+                | Command::SelectNext
+                | Command::SelectBefore => None,
                 other => Some(other.clone()),
             })
             // What names no item was done once.
@@ -2524,7 +2567,7 @@ pub fn place(
             };
             (cx - w / 2.0, y)
         }
-        Placement::DockBottom => (cx - w / 2.0, sy1 - h - gap),
+        Placement::DockBottom | Placement::DockBottomOver => (cx - w / 2.0, sy1 - h - gap),
         Placement::DockTop => (cx - w / 2.0, sy0 + gap),
         // Not placed: it stays where it is drawn (see `popover_origin`).
         Placement::Pinned => (a.x, a.y),

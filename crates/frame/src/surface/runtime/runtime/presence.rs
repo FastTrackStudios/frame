@@ -131,7 +131,7 @@ impl Runtime {
         }
         match (target, s.up) {
             (Some(target), true) => {
-                let docked = matches!(placement, Placement::DockBottom | Placement::DockTop);
+                let docked = placement.is_docked();
                 Some(match s.hold {
                     Some(h) if s.item == self.ui.active => h.place(p, target, docked, now),
                     _ => target,

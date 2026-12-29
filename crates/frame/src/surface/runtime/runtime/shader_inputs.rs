@@ -28,25 +28,29 @@ impl Runtime {
     /// Whether any curve on the surface — a `Curve` control's or a shader
     /// input's — reads the clock.
     pub(super) fn reads_clock(&self) -> bool {
-        let curves = self.index.curves.iter().any(|id| {
+        self.clocked().any(|id| self.is_shown(id))
+    }
+
+    /// The nodes whose curve — a `Curve` control's or a shader input's —
+    /// reads the clock.
+    pub(crate) fn clocked(&self) -> impl Iterator<Item = NodeId> + '_ {
+        use crate::surface::proto::ControlKind;
+        let curves = self.index.curves.iter().copied().filter(|id| {
             matches!(
                 self.surface.controls.get(id).map(|c| &c.kind),
-                Some(crate::surface::proto::ControlKind::Curve { provider, .. })
-                    if self.curves.is_animated(provider)
-            ) && self.is_shown(*id)
+                Some(ControlKind::Curve { provider, .. }) if self.curves.is_animated(provider)
+            )
         });
-        curves
-            || self.index.shaders.iter().any(|id| {
-                let fx = self.surface.scene.node(*id).and_then(|n| n.shader.as_ref());
-                fx.is_some_and(|s| {
-                    s.inputs.iter().any(|i| match &i.source {
-                        ShaderInputSource::Curve { provider, .. } => {
-                            self.curves.is_animated(provider)
-                        }
-                        _ => false,
-                    })
-                }) && self.is_shown(*id)
+        let shaders = self.index.shaders.iter().copied().filter(|id| {
+            let fx = self.surface.scene.node(*id).and_then(|n| n.shader.as_ref());
+            fx.is_some_and(|s| {
+                s.inputs.iter().any(|i| match &i.source {
+                    ShaderInputSource::Curve { provider, .. } => self.curves.is_animated(provider),
+                    _ => false,
+                })
             })
+        });
+        curves.chain(shaders)
     }
 
     /// Every shader node's inputs this frame: each input's values from its

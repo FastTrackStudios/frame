@@ -3,12 +3,14 @@
 //! resolved, closed popovers and menus hidden, open ones lifted above
 //! everything at their placement, menu check marks.
 
-use crate::document::proto::{NodeId, NodeKind, Op, Prop, Transform};
-use crate::surface::proto::{Binding, Control, ControlKind, ParamKind, Source, substitute};
+use crate::document::proto::{NodeId, NodeKind, Op, Paint, Prop, Size, Transform};
+use crate::surface::proto::{
+    Binding, Control, ControlKind, ParamKind, SlotRole, Source, substitute,
+};
 
 use super::Runtime;
 use super::shown::Drawn;
-use crate::surface::runtime::visual::ControlState;
+use crate::surface::runtime::visual::{ControlState, regradient};
 use crate::surface::runtime::visual_ui::{Interaction, ramp};
 
 pub(super) fn set(id: NodeId, prop: Prop) -> Op {
@@ -42,7 +44,40 @@ impl Runtime {
                 .param(addr)
                 .map(|p| p.short_name.clone().unwrap_or_else(|| p.name.clone()));
         }
+        if control.slots_of(SlotRole::Unit).next().is_some()
+            && let Some((number, unit)) = s.value_text.as_deref().and_then(|t| t.rsplit_once(' '))
+        {
+            s.unit_text = Some(unit.to_string());
+            s.value_text = Some(number.to_string());
+        }
+        self.moves(control, &mut s);
+        if control.slots_of(SlotRole::After).next().is_some() {
+            s.ui.text_end = self.text_end(control, s.value_text.as_deref());
+        }
         s
+    }
+
+    /// Where what moves a control's value may take it, and where it is now.
+    fn moves(&self, control: &Control, s: &mut ControlState) {
+        let (Some(moved), Some(b)) = (&control.moved, &control.binding) else {
+            return;
+        };
+        let Source::Param { addr } = &b.source else {
+            return;
+        };
+        let place = |real: f64| Some(b.to_position(self.normalized(addr, real)?).clamp(0.0, 1.0));
+        if let (Some(value), Some(by)) = (
+            self.real(addr),
+            moved.by.as_ref().and_then(|a| self.real(a)),
+        ) {
+            let far = place(value + by).filter(|_| by != 0.0);
+            s.mod_range = far.map(|far| (s.position.min(far), s.position.max(far)));
+        }
+        let now = moved
+            .now
+            .as_ref()
+            .and_then(|id| self.stream_value(id, None));
+        s.moved_to = now.filter(|v| v.is_finite()).and_then(place);
     }
 
     fn interaction(&self, id: NodeId, control: &Control, position: f64) -> Interaction {
@@ -203,6 +238,7 @@ impl Runtime {
             } else {
                 self.lift(scene, id);
             }
+            self.point(scene, id);
             let opacity = self.popover_opacity(id);
             if opacity < 1.0
                 && let Some(n) = scene.node(id)
@@ -273,6 +309,72 @@ impl Runtime {
             set(id, Prop::Transform(t)),
             set(id, Prop::Visible(true)),
         ]);
+    }
+
+    /// Turn popover `id`'s `Pointer` and `Link` slots to its anchor.
+    fn point(&self, scene: &mut Drawn, id: NodeId) {
+        let Some(control) = self.surface.controls.get(&id) else {
+            return;
+        };
+        let slots = |role| control.slots_of(role).map(NodeId);
+        if slots(SlotRole::Pointer)
+            .chain(slots(SlotRole::Link))
+            .next()
+            .is_none()
+        {
+            return;
+        }
+        let (Some((x, y)), Some(size)) = (self.floating_origin(id), scene.node(id).map(|n| n.size))
+        else {
+            return;
+        };
+        let Some(a) = self.popover_anchor(id).and_then(|a| self.anchor_box(a)) else {
+            return;
+        };
+        let mut ops = Vec::new();
+        let middle = a.x + a.width / 2.0 - x;
+        let end = (size.height / 4.0).min(size.width / 2.0);
+        let by = middle.clamp(end, size.width - end) - size.width / 2.0;
+        for node in slots(SlotRole::Pointer).filter_map(|n| scene.node(n)) {
+            let moved = |paints: &[Paint]| -> Vec<Paint> {
+                let by = by / node.size.width.max(1e-6);
+                let along = |t: Transform| Transform { tx: t.tx + by, ..t };
+                paints.iter().map(|p| regradient(p, along)).collect()
+            };
+            ops.push(set(node.id, Prop::Fills(moved(&node.fills))));
+            let mut stroke = node.stroke.clone();
+            stroke.paints = moved(&stroke.paints);
+            ops.push(set(node.id, Prop::Stroke(stroke)));
+        }
+        // From the anchor's near edge to the popover's.
+        let below = a.y + a.height / 2.0 > y + size.height / 2.0;
+        let (from, to) = if below {
+            (a.y - y, size.height)
+        } else {
+            (a.y + a.height - y, 0.0)
+        };
+        let long = if below { from - to } else { to - from };
+        for node in slots(SlotRole::Link).filter_map(|n| scene.node(n)) {
+            if long <= 0.0 {
+                ops.push(set(node.id, Prop::Visible(false)));
+                continue;
+            }
+            let t = Transform {
+                d: if below { -1.0 } else { 1.0 },
+                tx: middle - node.size.width / 2.0,
+                ty: from,
+                ..Transform::default()
+            };
+            ops.push(set(node.id, Prop::Transform(t)));
+            ops.push(set(
+                node.id,
+                Prop::Size(Size {
+                    height: long,
+                    ..node.size
+                }),
+            ));
+        }
+        scene.transact(ops);
     }
 
     /// Move floating node `id` to the top of its stage, at its placement.

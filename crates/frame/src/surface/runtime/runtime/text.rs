@@ -9,7 +9,7 @@
 use std::sync::Arc;
 
 use crate::document::proto::{NodeId, TextAlign, TextData};
-use crate::surface::proto::{ControlKind, ParamAddr, SlotRole, Source, TextValue};
+use crate::surface::proto::{Control, ControlKind, ParamAddr, SlotRole, Source, TextValue};
 
 use super::ui::Edit;
 use super::{EngineCall, Runtime};
@@ -236,6 +236,16 @@ impl Runtime {
             TextAlign::Right => (width - w).max(0.0),
             _ => 0.0,
         }
+    }
+
+    /// Where `shown` ends in `control`'s value node (its own text when there
+    /// is none to show).
+    pub(super) fn text_end(&self, control: &Control, shown: Option<&str>) -> Option<f64> {
+        let node = control.slots_of(SlotRole::Value).next().map(NodeId)?;
+        let n = self.surface.scene.node(node)?;
+        let data = n.text()?;
+        let text = shown.unwrap_or(&data.characters);
+        Some(self.text_left(data, n.size.width, text) + self.measure(data, text))
     }
 
     /// Put the caret nearest box-space x (Shift extends the selection).

@@ -184,3 +184,73 @@ fn the_deepest_reduction_and_its_marker() {
     free.wait(30_000.0);
     assert!((at(&free) - deepest).abs() > 1.0);
 }
+
+#[test]
+fn a_gauge_spans_what_a_choice_says() {
+    let mut c = catalog();
+    c.params
+        .push(ParamInfo::new("ui/scale", "Scale", Range::default()).choice(&["30", "60", "90"]));
+    let mut gauge = Control::new(ControlKind::Gauge {
+        sweep_degrees: 0.0,
+        floor_db: 0.0,
+        ceiling_db: -60.0,
+    })
+    .bound(Binding::stream("t/gr"))
+    .slot(SlotRole::Thumb, MARK);
+    gauge.zoom = Some(Zoom::new("ui/scale", vec![30.0, 60.0, 90.0]));
+    let mark = format!("<Rectangle id=\"{MARK}\" name=\"m\" w=10 h=2 fill=\"#ffffff\" />");
+    let markup = page(&el(
+        "Frame",
+        METER,
+        "name=\"bar\" w=10 h=92",
+        Some(&gauge),
+        &mark,
+    ));
+    let mut ui = Ui::new(&markup, c);
+    feed(&mut ui, "t/gr", -15.0);
+    for (scale, down) in [(0.0, 45.0), (1.0, 67.5), (2.0, 75.0)] {
+        ui.set("ui/scale", scale);
+        near(
+            ui.frame().node(NodeId(MARK)).unwrap().transform.ty,
+            down,
+            0.01,
+        );
+    }
+}
+
+#[test]
+fn a_mark_stands_behind_the_text_however_long_it_is() {
+    let readout = Control::new(ControlKind::Readout)
+        .bound(Binding::stream("t/level"))
+        .formatted(ValueFormat::decimals(1).unit("").true_minus())
+        .slot(SlotRole::Value, TEXT)
+        .slot(SlotRole::After, MARK);
+    let body = format!(
+        "<Text id=\"{TEXT}\" name=\"v\" x=20 w=100 h=20>-</Text><Rectangle id=\"{MARK}\" name=\"m\" x=26 w=10 h=2 fill=\"#ffffff\" />"
+    );
+    let markup = page(&el(
+        "Frame",
+        READOUT,
+        "name=\"r\" w=200 h=20",
+        Some(&readout),
+        &body,
+    ));
+    assert_eq!(errors(&markup, &catalog()), Vec::<String>::new());
+    let mut ui = Ui::new(&markup, catalog());
+    ui.rt.set_text_measure(std::sync::Arc::new(|_, text| {
+        text.chars().count() as f64 * 10.0
+    }));
+    for (value, text, x) in [
+        (-3.0, "−3.0", 66.0),
+        (-33.0, "−33.0", 76.0),
+        (0.0, "0.0", 56.0),
+    ] {
+        feed(&mut ui, "t/level", value);
+        let frame = ui.frame();
+        assert_eq!(
+            frame.node(NodeId(TEXT)).unwrap().text().unwrap().characters,
+            text
+        );
+        near(frame.node(NodeId(MARK)).unwrap().transform.tx, x, 1e-9);
+    }
+}

@@ -606,20 +606,29 @@ impl Cx<'_> {
                 &[SlotRole::Needle, SlotRole::ValueArc],
                 "a Needle or a ValueArc",
             )],
-            ControlKind::Fader { .. } => {
-                &[(&[SlotRole::Fill, SlotRole::Thumb], "a Fill or a Thumb")]
-            }
+            ControlKind::Fader { .. } => &[(
+                &[SlotRole::Fill, SlotRole::Uncovered, SlotRole::Thumb],
+                "a Fill or a Thumb",
+            )],
             ControlKind::Meter { .. } => &[(
-                &[SlotRole::Fill, SlotRole::Thumb, SlotRole::Led],
+                &[
+                    SlotRole::Fill,
+                    SlotRole::Uncovered,
+                    SlotRole::Thumb,
+                    SlotRole::Led,
+                ],
                 "a Fill, a Thumb or Led lamps",
             )],
             ControlKind::Gauge { .. } => &[(
                 &[
                     SlotRole::Needle,
                     SlotRole::Fill,
+                    SlotRole::Uncovered,
                     SlotRole::Thumb,
                     SlotRole::Led,
                     SlotRole::Glow,
+                    SlotRole::ModArc,
+                    SlotRole::ModNeedle,
                 ],
                 "a Needle (or a Fill, a Thumb, Led lamps, a Glow)",
             )],

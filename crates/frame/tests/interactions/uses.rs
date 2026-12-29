@@ -17,6 +17,7 @@ fn uses() -> Uses {
             Assign::new("eq/b{n}_gain", 0.0),
             Assign::new("eq/b{n}_shape", 0.0),
         ],
+        none: false,
     }
 }
 
@@ -128,5 +129,45 @@ fn lint_wants_a_repeat_a_condition_and_a_way_out() {
         errors(&face, &eq_catalog())
             .join("\n")
             .contains("only a repeat")
+    );
+}
+
+#[test]
+fn a_choice_picks_the_one_that_shows() {
+    let one = Uses {
+        when: vec![Condition::place("eq/range")],
+        ..Uses::default()
+    };
+    let markup = markup(one);
+    assert_eq!(errors(&markup, &eq_catalog()), Vec::<String>::new());
+    let mut ui = Ui::new(&markup, eq_catalog());
+    for place in [0, 2, 1] {
+        ui.set("eq/range", f64::from(place));
+        assert_eq!(there(&ui), vec![place + 1]);
+    }
+}
+
+#[test]
+fn one_stands_in_while_none_holds() {
+    let still = Uses {
+        none: true,
+        ..Uses {
+            when: uses().when,
+            ..Uses::default()
+        }
+    };
+    let markup = markup(still);
+    assert_eq!(errors(&markup, &eq_catalog()), Vec::<String>::new());
+    let mut ui = Ui::new(&markup, eq_catalog());
+    for n in 1..=BANDS {
+        ui.set(&format!("eq/b{n}_gain"), 0.0);
+        ui.set(&format!("eq/b{n}_shape"), 0.0);
+    }
+    let all = (1..=BANDS).collect::<Vec<_>>();
+    assert_eq!(there(&ui), all);
+    ui.set("eq/b2_gain", 3.0);
+    assert_eq!(
+        there(&ui),
+        all.into_iter().filter(|n| *n != 2).collect::<Vec<_>>()
     );
 }

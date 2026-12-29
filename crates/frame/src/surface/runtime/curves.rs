@@ -13,8 +13,9 @@
 //!
 //! | provider | inputs | series |
 //! |---|---|---|
-//! | `eq.response` | `b{n}_freq`, `b{n}_gain`, `b{n}_q`, `b{n}_shape`, `b{n}_on`, `b{n}_used`, `b{n}_slope` (dB/oct) or `b{n}_slope_index` (0‥10: 0, 6, 12, 18, 24, 30, 36, 48, 72, 96 dB/oct, brickwall), `b{n}_dyn_range`, `stems`, `sample_rate` | `sum`, then `b1`, `b2`, …; with `stems` on, `b{n}_stem` (the band's node down to 0 dB); with a `b{n}_dyn_range`, `b{n}_dyn` (the curve at gain + range); with a `b{n}_live_gain` (how far its gain is moved now, dB), `b{n}_live` (the curve there) and, once, `live` (the sum of every band where it is now) |
-//! | `comp.transfer` | `threshold`, `ratio`, `knee`, `makeup` | `transfer`, `unity` |
+//! | `eq.response` | `b{n}_freq`, `b{n}_gain`, `b{n}_q`, `b{n}_shape`, `b{n}_on`, `b{n}_used`, `b{n}_slope` (dB/oct) or `b{n}_slope_index` (0‥10: 0, 6, 12, 18, 24, 30, 36, 48, 72, 96 dB/oct, brickwall), `b{n}_dyn_range`, `stems`, `sample_rate` | `sum`, then `b1`, `b2`, …; with `stems` on, `b{n}_stem` (the band's node down to 0 dB); with a `b{n}_dyn_range`, `b{n}_dyn` (the curve at gain + range) and `b{n}_reach` (straight up or down from the one to the other at its frequency); with a `b{n}_live_gain` (how far its gain is moved now, dB), `b{n}_live` (the curve there; `b{n}_gain_now`, the gain it is at now, says the same) and, once, `live` (the sum of every band where it is now) |
+//! | `comp.transfer` | `threshold`, `ratio`, `knee`, `makeup`, `mode` (0 down, 1 up, 2 expand down, 3 expand up), `range` (dB); `level` (the input now) and `reduction` (≤ 0) | `transfer`, `unity`; with a `level`, `lit` (the curve up to it) and `now` (level across at what comes out) |
+//! | `dynamics.history` | the feeds `input`, `output`, `reduction` (dB) and `beats` (1 a beat, 2 a bar), a value a point, oldest first | `input`, `output`, `reduction`, `beats`, `bars` over 0..1 |
 //! | `adsr.envelope` | `attack`, `decay`, `sustain` (0..1), `release`, `hold`, `curve`; playheads `v{i}_stage`, `v{i}_pos` | `envelope`, `playheads` |
 //! | `filter.response` | `freq`, `q`, `kind`, `gain`, `slope`, `sample_rate` | `response` |
 //! | `spectrum.collision` | the feeds `a` and `b` (spectra); `threshold` (dB both must reach, default −60), `margin` (dB apart they may be, default 12) | `overlap` (the quieter of the two where they collide, a gap elsewhere), `upper` (the louder), `amount` (0..1, how evenly matched) |
@@ -204,6 +205,7 @@ impl CurveRegistry {
         let mut r = Self::empty();
         r.register("eq.response", eq_response);
         r.register("comp.transfer", comp_transfer);
+        r.register("dynamics.history", dynamics_history);
         r.register("adsr.envelope", adsr_envelope);
         r.register("filter.response", filter_response);
         r.register("spectrum.collision", spectrum_collision);
@@ -610,8 +612,9 @@ pub fn eq_response(inputs: &CurveInputs) -> Vec<Series> {
             }
             if arg("dyn_range").is_some() {
                 extra.push(Series::new(format!("{name}_dyn"), Vec::new()));
+                extra.push(Series::new(format!("{name}_reach"), Vec::new()));
             }
-            if arg("live_gain").is_some() {
+            if arg("live_gain").or(arg("gain_now")).is_some() {
                 extra.push(Series::new(format!("{name}_live"), Vec::new()));
             }
             continue;
@@ -625,7 +628,7 @@ pub fn eq_response(inputs: &CurveInputs) -> Vec<Series> {
         for (acc, (_, db)) in sum.iter_mut().zip(&pts) {
             *acc += db;
         }
-        if let Some(by) = arg("live_gain") {
+        if let Some(by) = arg("live_gain").or_else(|| Some(arg("gain_now")? - gain)) {
             let by = if shape.uses_gain() { by } else { 0.0 };
             let there = eq_band_sections(shape, freq, gain + by, q, slope, sr);
             let live: Vec<(f64, f64)> = xs
@@ -651,15 +654,16 @@ pub fn eq_response(inputs: &CurveInputs) -> Vec<Series> {
             extra.push(Series::new(format!("{name}_stem"), stem));
         }
         if let Some(range) = arg("dyn_range") {
-            let pts = if range.abs() >= 0.05 && shape.uses_gain() {
+            let (pts, reach) = if range.abs() >= 0.05 && shape.uses_gain() {
                 let far = eq_band_sections(shape, freq, gain + range, q, slope, sr);
-                xs.iter()
-                    .map(|&f| (f, far.iter().map(|s| s.db_at(f, sr)).sum::<f64>()))
-                    .collect()
+                let far = |f: f64| far.iter().map(|s| s.db_at(f, sr)).sum::<f64>();
+                let reach = vec![(freq, db(freq)), (freq, far(freq))];
+                (xs.iter().map(|&f| (f, far(f))).collect(), reach)
             } else {
-                Vec::new()
+                (Vec::new(), Vec::new())
             };
             extra.push(Series::new(format!("{name}_dyn"), pts));
+            extra.push(Series::new(format!("{name}_reach"), reach));
         }
     }
     if let Some(moved) = moved {
@@ -817,39 +821,109 @@ pub fn spectrum_decay(inputs: &CurveInputs) -> Vec<Series> {
 /// Where a tail has ended, dB, unless the input `floor` says otherwise.
 pub(crate) const TAIL_FLOOR: f64 = -120.0;
 
-/// A compressor's static curve: output dB for input `x` dB with a soft
-/// knee `knee` dB wide (Giannoulis, Massberg & Reiss), plus `makeup`.
+/// What a stage of dynamics does to a level `x` dB, before any makeup:
+/// `mode` 0 turns down what is over the threshold, 1 turns up what is under
+/// it, 2 turns down what is under it, 3 turns up what is over it; never by
+/// more than `range` dB. The knee is soft (Giannoulis, Massberg & Reiss).
 #[must_use]
-pub fn comp_gain(x: f64, threshold: f64, ratio: f64, knee: f64, makeup: f64) -> f64 {
-    let r = ratio.max(1.0);
-    let over = x - threshold;
-    let y = if knee > 0.0 && (2.0 * over).abs() <= knee {
-        x + (1.0 / r - 1.0) * (over + knee / 2.0).powi(2) / (2.0 * knee)
-    } else if 2.0 * over > knee.max(0.0) {
-        threshold + over / r
+pub fn dynamics_gain(
+    mode: usize,
+    x: f64,
+    threshold: f64,
+    ratio: f64,
+    knee: f64,
+    range: f64,
+) -> f64 {
+    let (r, knee) = (ratio.max(1.0), knee.max(0.0));
+    let over = if matches!(mode, 0 | 3) {
+        x - threshold
     } else {
-        x
+        threshold - x
     };
-    y + makeup
+    let slope = if mode < 2 { 1.0 - 1.0 / r } else { r - 1.0 };
+    let by = if knee > 0.0 && (2.0 * over).abs() <= knee {
+        slope * (over + knee / 2.0).powi(2) / (2.0 * knee)
+    } else {
+        slope * over.max(0.0)
+    };
+    let by = by.min(range.max(0.0));
+    if matches!(mode, 0 | 2) {
+        x - by
+    } else {
+        x + by
+    }
 }
 
 /// `comp.transfer`: output level against input level. Series `transfer`
-/// and `unity` (the 1:1 diagonal, for reference).
+/// and `unity` (the 1:1 diagonal, for reference); with a `level` (the input
+/// now), `lit` (the curve up to it) and `now` (level across at what comes
+/// out: `level` less the `reduction`, ≤ 0, or where the curve has it).
 #[must_use]
 pub fn comp_transfer(inputs: &CurveInputs) -> Vec<Series> {
+    let mode = inputs.or("mode", 0.0).round().clamp(0.0, 3.0) as usize;
     let (t, r, k, m) = (
         inputs.or("threshold", -18.0),
         inputs.or("ratio", 4.0),
         inputs.or("knee", 6.0),
         inputs.or("makeup", 0.0),
     );
+    let range = inputs.or("range", f64::INFINITY);
+    let gain = |x: f64| m + dynamics_gain(mode, x, t, r, k, range);
     let xs = inputs.xs();
-    vec![
-        Series::new(
-            "transfer",
-            xs.iter().map(|&x| (x, comp_gain(x, t, r, k, m))).collect(),
-        ),
+    let mut out = vec![
+        Series::new("transfer", xs.iter().map(|&x| (x, gain(x))).collect()),
         Series::new("unity", xs.iter().map(|&x| (x, x)).collect()),
+    ];
+    if let Some(level) = inputs.get("level") {
+        let lit = xs.iter().copied().filter(|x| *x < level).chain([level]);
+        out.push(Series::new("lit", lit.map(|x| (x, gain(x))).collect()));
+        let at = inputs
+            .get("reduction")
+            .map_or_else(|| gain(level), |by| level + by);
+        let ends = [xs.first(), xs.last()].into_iter().flatten();
+        out.push(Series::new("now", ends.map(|&x| (x, at)).collect()));
+    }
+    out
+}
+
+/// `dynamics.history`: what went in, what came out and the gain between
+/// (dB), over the last while. The feeds `input`, `output` and `reduction`
+/// (≤ 0) hold as many points each, the oldest first; `beats` says where a
+/// beat (1) and a bar (2) began. Series of the same names from 0 to 1 across,
+/// then `beats` and `bars`, upright lines through any level.
+#[must_use]
+pub fn dynamics_history(inputs: &CurveInputs) -> Vec<Series> {
+    const FAR: f64 = 1e4;
+    let feed = |name: &str| {
+        inputs
+            .feeds
+            .get(name)
+            .map_or(&[][..], |f| f.values.as_slice())
+    };
+    let across = |i: usize, n: usize| i as f64 / (n.max(2) - 1) as f64;
+    let line = |name: &str| {
+        let values = feed(name);
+        let points = values.iter().enumerate();
+        Series::new(
+            name,
+            points.map(|(i, v)| (across(i, values.len()), *v)).collect(),
+        )
+    };
+    let upright = |name: &str, kind: f64| {
+        let values = feed("beats");
+        let begun = values.iter().enumerate().filter(|(_, v)| **v == kind);
+        let points = begun.flat_map(|(i, _)| {
+            let x = across(i, values.len());
+            [(x, -FAR), (x, FAR), (x, f64::NAN)]
+        });
+        Series::new(name, points.collect())
+    };
+    vec![
+        line("input"),
+        line("output"),
+        line("reduction"),
+        upright("beats", 1.0),
+        upright("bars", 2.0),
     ]
 }
 

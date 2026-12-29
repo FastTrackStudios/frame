@@ -65,9 +65,11 @@ fn markup(rule: TakeRule) -> String {
             at_least: 0.5,
             any_of: Vec::new(),
             not: false,
+            place: false,
         }],
         make: vec![Assign::new("mod/s{n}_source", 1.0)],
         clear: vec![Assign::new("mod/s{n}_source", 0.0)],
+        none: false,
     });
     let lamps = Control::new(ControlKind::Repeat {
         first: 1,

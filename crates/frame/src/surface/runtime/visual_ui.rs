@@ -24,6 +24,8 @@ pub struct Interaction {
     /// Its text is empty (a text param with no text): `Value` hides,
     /// `Placeholder` shows.
     pub empty: bool,
+    /// How far right of its node's left edge the value's text ends.
+    pub text_end: Option<f64>,
     /// A canvas's marquee, in the marquee node's parent's space.
     pub marquee: Option<(f64, f64, f64, f64)>,
     /// A menu's active row (`y`, `height`) in the highlight's parent space.
@@ -48,6 +50,8 @@ pub(crate) fn slot_ops(ops: &mut Vec<Op>, node: &Node, role: SlotRole, on: bool,
         SlotRole::TakesOver => show(ops, s.takes_over),
         // Drawn with the rest that floats while it is one.
         SlotRole::CarryLine => show(ops, false),
+        // Placed with the popover they are in.
+        SlotRole::Pointer | SlotRole::Link => {}
         SlotRole::On => show(ops, on),
         SlotRole::Off => show(ops, !on),
         SlotRole::Placeholder => show(
@@ -57,6 +61,15 @@ pub(crate) fn slot_ops(ops: &mut Vec<Op>, node: &Node, role: SlotRole, on: bool,
         SlotRole::Tint => {
             if let Some(c) = s.tint {
                 tint_ops(ops, node, c, s.tint_shades);
+            }
+        }
+        SlotRole::After => {
+            if let Some(end) = s.text_end {
+                let t = Transform {
+                    tx: node.transform.tx + end,
+                    ..node.transform
+                };
+                ops.push(set(node.id, Prop::Transform(t)));
             }
         }
         SlotRole::Caret => match &s.edit {

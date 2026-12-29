@@ -208,7 +208,9 @@ impl Range {
         let text = match decimals {
             Some(d) => format!("{value:.d$}"),
             None if self.steps.is_some() => format!("{value:.0}"),
-            None if value.abs() >= 100.0 => format!("{value:.0}"),
+            None if f.short && value.abs() < 1.0 => format!("{value:.2}"),
+            None if f.short && value.abs() < 10.0 => format!("{value:.1}"),
+            None if f.short || value.abs() >= 100.0 => format!("{value:.0}"),
             None if value.abs() >= 10.0 => format!("{value:.1}"),
             None => format!("{value:.2}"),
         };
@@ -223,7 +225,10 @@ impl Range {
         {
             format!("+{text}")
         } else {
-            text
+            match text.strip_prefix('-') {
+                Some(rest) if f.minus => format!("−{rest}"),
+                _ => text,
+            }
         };
         if unit.is_empty() {
             text
@@ -276,6 +281,16 @@ pub struct ValueFormat {
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     #[facet(default)]
     pub sign: bool,
+    /// A negative number reads `−`, the minus sign as wide as a `+`, instead
+    /// of the hyphen.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[facet(default)]
+    pub minus: bool,
+    /// Without fixed decimals a number reads in two figures (`9.0`, `13`,
+    /// `0.25`), not in three.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[facet(default)]
+    pub short: bool,
     /// Words that replace particular values: `OFF` at a filter's stop,
     /// `C` at a pan's centre. A mark prints when the value reads the same
     /// as the mark's value would.
@@ -354,6 +369,13 @@ impl ValueFormat {
         self
     }
 
+    /// Print the minus sign before a negative number, not a hyphen.
+    #[must_use]
+    pub fn true_minus(mut self) -> Self {
+        self.minus = true;
+        self
+    }
+
     /// Print `label` where the value reads as `at` does (`OFF` at a
     /// filter's stop, `C` at a pan's centre).
     #[must_use]
@@ -374,8 +396,29 @@ impl ValueFormat {
             style: FormatStyle::Number,
             unit: self.unit.clone(),
             sign: self.sign,
+            minus: self.minus,
+            short: self.short,
             marks: Vec::new(),
         };
         Range::linear(-1.0e9, 1.0e9, Unit::Db).format_as(db, &f)
+    }
+}
+
+#[cfg(test)]
+mod short {
+    use super::*;
+
+    #[test]
+    fn reads_in_two_figures() {
+        let f = ValueFormat {
+            short: true,
+            ..ValueFormat::default()
+        }
+        .unit("");
+        let read = |v: f64| Range::linear(0.0, 5000.0, Unit::Milliseconds).format_as(v, &f);
+        assert_eq!(
+            [0.254, 9.0, 13.2, 130.0].map(read),
+            ["0.25", "9.0", "13", "130"]
+        );
     }
 }

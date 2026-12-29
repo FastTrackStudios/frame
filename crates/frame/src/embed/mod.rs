@@ -54,7 +54,8 @@ pub use crate::render::canvas::{canvas, paint, text};
 pub use canvas::AnyRender;
 pub use canvas::{Canvas, CanvasExt, Recording, Tally};
 pub use embed::{
-    BuildCtx, Built, Button, Derived, DocumentView, Embed, EmbedView, Handled, Pointer, Values,
+    BuildCtx, Built, Button, Derived, DocumentView, Embed, EmbedView, Handled, PanelLayer, Pointer,
+    Values,
 };
 pub use form::{EmbedForm, EmbedHost, SizeHints, Tier};
 pub use generic::FeaturedView;

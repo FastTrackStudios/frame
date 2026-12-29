@@ -6,7 +6,7 @@
 //! spectrum costs no more to draw than the columns it lands on.
 
 use std::fmt::Write as _;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use crate::motion::runtime::digits::point;
 use crate::surface::proto::PlotStyle;
@@ -24,6 +24,49 @@ pub struct Trace {
     pub baseline: f64,
     /// Where `Marker` slots sit (unit space), if anywhere.
     pub marker: Option<(f64, f64)>,
+    /// The paths it was drawn as.
+    pub drawn: Paths,
+}
+
+/// The paths a trace was drawn as, by the box and the slot: one that shows
+/// what it showed is not laid out again.
+#[derive(Clone, Default)]
+pub struct Paths(Arc<Mutex<Vec<(PathKey, String)>>>);
+
+/// Line or area, and its box (and dots), by their bits.
+type PathKey = (bool, [u64; 3]);
+
+impl std::fmt::Debug for Paths {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Paths")
+    }
+}
+
+/// They follow from the points: two traces are the same without them.
+impl PartialEq for Paths {
+    fn eq(&self, _: &Self) -> bool {
+        true
+    }
+}
+
+impl Paths {
+    /// More boxes than a design shows one curve in at a time.
+    const MOST: usize = 8;
+
+    fn get(&self, key: PathKey, make: impl FnOnce() -> String) -> String {
+        let Ok(mut kept) = self.0.lock() else {
+            return make();
+        };
+        if let Some((_, path)) = kept.iter().find(|(k, _)| *k == key) {
+            return path.clone();
+        }
+        let path = make();
+        if kept.len() >= Self::MOST {
+            kept.clear();
+        }
+        kept.push((key, path.clone()));
+        path
+    }
 }
 
 impl Trace {
@@ -31,6 +74,23 @@ impl Trace {
     #[must_use]
     pub fn is_empty(&self) -> bool {
         !self.points.iter().any(|p| p.1.is_finite())
+    }
+
+    /// Its line ([`line_path`]).
+    #[must_use]
+    pub fn line(&self, w: f64, h: f64, dot: f64) -> String {
+        let key = (true, [w, h, dot].map(f64::to_bits));
+        (self.drawn).get(key, || line_path(&self.points, w, h, self.style, dot))
+    }
+
+    /// What is under it, or between it and the other line.
+    #[must_use]
+    pub fn area(&self, w: f64, h: f64) -> String {
+        let key = (false, [w, h, 0.0].map(f64::to_bits));
+        self.drawn.get(key, || match &self.other {
+            Some(other) => between_path(&self.points, other, w, h),
+            None => area_path(&self.points, w, h, self.style, self.baseline),
+        })
     }
 }
 
@@ -102,7 +162,7 @@ pub fn line_path(points: &[(f64, f64)], w: f64, h: f64, style: PlotStyle, dot: f
         _ => w.max(1.0).ceil() as usize,
     };
     let pts = decimate(points, cols);
-    let mut d = String::new();
+    let mut d = String::with_capacity(pts.len() * 16);
     match style {
         PlotStyle::Dots => {
             for p in pts.iter().filter(|p| p.1.is_finite()) {
@@ -151,7 +211,7 @@ pub fn area_path(points: &[(f64, f64)], w: f64, h: f64, style: PlotStyle, baseli
         _ => w.max(1.0).ceil() as usize,
     };
     let pts = decimate(points, cols);
-    let mut d = String::new();
+    let mut d = String::with_capacity(pts.len() * 16 + 64);
     if matches!(style, PlotStyle::Bars) {
         bars(&mut d, &pts, w, h, baseline);
     } else {
@@ -199,7 +259,7 @@ fn cut(run: &[(f64, f64)], lo: f64, hi: f64) -> impl DoubleEndedIterator<Item = 
 pub fn between_path(a: &[(f64, f64)], b: &[(f64, f64)], w: f64, h: f64) -> String {
     let cols = w.max(1.0).ceil() as usize;
     let (a, b) = (decimate(a, cols), decimate(b, cols));
-    let mut d = String::new();
+    let mut d = String::with_capacity((a.len() + b.len()) * 16 + 64);
     for top in runs(&a).filter(|r| r.len() > 1) {
         for bottom in runs(&b).filter(|r| r.len() > 1) {
             let lo = top[0].0.max(bottom[0].0);

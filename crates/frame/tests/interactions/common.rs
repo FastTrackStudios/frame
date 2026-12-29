@@ -106,6 +106,17 @@ pub fn panel() -> Control {
 /// An EQ face: a plot (`extra` drawn first, over the canvas), the band
 /// handles, and the panel following the active band.
 pub fn eq_face(canvas: &Control, handle: &Control, panel: &Control, extra: &str) -> String {
+    eq_face_with(canvas, handle, panel, extra, "")
+}
+
+/// The same with `more` in the panel, beside its knobs.
+pub fn eq_face_with(
+    canvas: &Control,
+    handle: &Control,
+    panel: &Control,
+    extra: &str,
+    more: &str,
+) -> String {
     let repeat = Control::new(ControlKind::Repeat {
         first: 1,
         count: BANDS,
@@ -150,7 +161,7 @@ pub fn eq_face(canvas: &Control, handle: &Control, panel: &Control, extra: &str)
         "name=\"panel\" w=200 h=60 fill=\"#303030\"",
         Some(panel),
         &format!(
-            "{}{}",
+            "{}{}{more}",
             knob(GAIN_KNOB, 10.0, "eq/b{n}_gain", id(23)),
             knob(FREQ_KNOB, 60.0, "eq/b{n}_freq", id(24)),
         ),

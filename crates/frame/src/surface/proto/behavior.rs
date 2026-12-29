@@ -36,6 +36,11 @@ pub use crate::motion::proto::Easing;
 pub struct Uses {
     /// An item is used while any of these holds (or its `used` is on).
     pub when: Vec<Condition>,
+    /// The other way round: used while none of them holds. For what stands
+    /// in until one does (a still curve, until a band moves by itself).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[facet(default)]
+    pub none: bool,
     /// What makes one used: set when it is added, before the values the add
     /// itself gives it.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -48,22 +53,29 @@ pub struct Uses {
 }
 
 impl Uses {
+    /// Whether what is there follows from other params: none is added.
+    fn picked(&self) -> bool {
+        self.none || self.when.iter().any(|c| c.place)
+    }
+
     /// Whether [`Self::clear`] ends every condition by itself.
     #[must_use]
     pub fn clears(&self) -> bool {
-        self.when.iter().all(|c| {
-            let last = self.clear.iter().rfind(|a| a.addr == c.addr);
-            last.is_some_and(|a| !c.test(a.value))
-        })
+        self.picked()
+            || self.when.iter().all(|c| {
+                let last = self.clear.iter().rfind(|a| a.addr == c.addr);
+                last.is_some_and(|a| !c.test(a.value))
+            })
     }
 
     /// Whether [`Self::make`] makes one hold by itself.
     #[must_use]
     pub fn makes(&self) -> bool {
-        self.when.iter().any(|c| {
-            let last = self.make.iter().rfind(|a| a.addr == c.addr);
-            last.is_some_and(|a| c.test(a.value))
-        })
+        self.picked()
+            || self.when.iter().any(|c| {
+                let last = self.make.iter().rfind(|a| a.addr == c.addr);
+                last.is_some_and(|a| c.test(a.value))
+            })
     }
 }
 
@@ -470,6 +482,23 @@ pub struct CurveRef {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[facet(default)]
     pub series: Option<String>,
+}
+
+/// What moves a control's value by itself, beside what it is set to
+/// ([`Control::moved`]): a gain that follows the music, a modulated cutoff.
+/// Its `ModArc` slots span from the value to as far as it may go, and its
+/// `ModNeedle` slots turn to where it is now.
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize, Facet)]
+pub struct Moved {
+    /// The param that says how far it may go from the value, in the
+    /// value's units.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[facet(default)]
+    pub by: Option<ParamAddr>,
+    /// The feed that says where it is now, in the value's units.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[facet(default)]
+    pub now: Option<EntryId>,
 }
 
 impl CurveRef {

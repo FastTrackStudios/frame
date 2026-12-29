@@ -46,6 +46,18 @@ pub fn paint_filtered(
     font: &Font,
     keep: &dyn Fn(NodeId) -> bool,
 ) {
+    paint_each(canvas, primitives, root, font, keep);
+}
+
+/// [`paint_filtered`] over primitives that need not lie side by side: what a
+/// layer of a panel is made of.
+pub(crate) fn paint_each<'a>(
+    canvas: &mut (impl Canvas + ?Sized),
+    primitives: impl IntoIterator<Item = &'a PaintPrimitive>,
+    root: Affine,
+    font: &Font,
+    keep: &dyn Fn(NodeId) -> bool,
+) {
     let mut groups: Vec<Affine> = Vec::new();
     // Open structural primitives: whether each was pushed on the canvas.
     let mut open: Vec<bool> = Vec::new();
@@ -319,16 +331,16 @@ pub fn paint_filtered(
                 // Per line: (pieces placed from the line's pen start, width).
                 let mut lines: Vec<Line<'_>> = vec![(Vec::new(), 0.0)];
                 for (s, run_spec, size, spacing, run_color) in &runs {
-                    let ascent = font.ascent_of(run_spec, *size);
+                    let ascent = font.ascent_cached(run_spec, *size);
                     for (i, part) in s.split('\n').enumerate() {
                         if i > 0 {
                             lines.push((Vec::new(), 0.0));
                         }
-                        let laid = font.line_of(run_spec, part, *size, *spacing);
+                        let laid = font.line_cached(run_spec, part, *size, *spacing);
                         if let Some((pieces, w)) = lines.last_mut() {
-                            let at = Affine::translate((*w, ascent)) * laid.path;
-                            pieces.push((at, *run_color));
+                            let at = Affine::translate((*w, ascent));
                             *w += laid.width;
+                            pieces.push((at, laid, *run_color));
                         }
                     }
                 }
@@ -339,13 +351,13 @@ pub fn paint_filtered(
                         TextAlignment::Right => (width - w).max(0.0),
                     };
                     let at = Affine::translate((x + 1.0 + dx, y + 1.0 + i as f64 * lh));
-                    for (path, run_color) in pieces {
+                    for (placed, laid, run_color) in pieces {
                         target.fill(
-                            t * at,
+                            t * at * *placed,
                             Fill::NonZero,
                             &Brush::Solid(color(run_color)),
                             None,
-                            path,
+                            &laid.path,
                         );
                     }
                 }
@@ -377,7 +389,7 @@ pub fn node_of(p: &PaintPrimitive) -> Option<NodeId> {
 
 // ── helpers ──────────────────────────────────────────────────────────────
 
-fn affine(t: &AffineTransform2D) -> Affine {
+pub(crate) fn affine(t: &AffineTransform2D) -> Affine {
     Affine::new([t.a, t.c, t.b, t.d, t.tx, t.ty])
 }
 
@@ -437,10 +449,21 @@ fn kurbo_stroke(s: &StrokeStyle) -> Stroke {
 }
 
 fn stops(s: &[GradientStop]) -> Vec<ColorStop> {
+    // Never quite clear: next to a stop that is, the processor's renderer
+    // can come out just under nothing, and wraps round to a solid pixel.
+    let shown = |c: &Rgba| {
+        color(&Rgba {
+            a: c.a.max(LEAST),
+            ..c.clone()
+        })
+    };
     s.iter()
-        .map(|g| ColorStop::from((g.offset as f32, color(&g.color))))
+        .map(|g| ColorStop::from((g.offset as f32, shown(&g.color))))
         .collect()
 }
+
+/// An alpha that is there but draws as nothing.
+const LEAST: f64 = 0.001;
 
 fn uv(t: Option<&AffineTransform2D>, u: f64, v: f64) -> (f64, f64) {
     t.map_or((u, v), |t| t.transform_point(u, v))
@@ -491,6 +514,16 @@ impl Geo<'_> {
     }
 }
 
+/// A linear gradient across the box `b`.
+fn linear(b: Rect, transform: Option<&AffineTransform2D>, s: &[GradientStop]) -> Gradient {
+    let (w, h) = (b.width().max(1e-6), b.height().max(1e-6));
+    let at = |u: f64| {
+        let (x, y) = uv(transform, u, 0.5);
+        Point::new(b.x0 + x * w, b.y0 + y * h)
+    };
+    Gradient::new_linear(at(0.0), at(1.0)).with_stops(stops(s).as_slice())
+}
+
 fn stroke_shape(
     canvas: &mut (impl Canvas + ?Sized),
     t: Affine,
@@ -500,6 +533,15 @@ fn stroke_shape(
 ) {
     let style = kurbo_stroke(s);
     match &s.gradient {
+        Some(FillPaint::GradientLinear {
+            transform,
+            stops: s,
+        }) if !s.is_empty() => {
+            let g = linear(b, transform.as_ref(), s);
+            shape.stroke(canvas, t, &style, &Brush::Gradient(g));
+        }
+        // The canvas strokes with no transform of a brush: its outline is
+        // filled.
         Some(g) => {
             let outline = kurbo::stroke(
                 shape.path().elements().iter().copied(),
@@ -531,13 +573,7 @@ fn fill_paint(
             transform,
             stops: s,
         } if !s.is_empty() => {
-            let (sx, sy) = uv(transform.as_ref(), 0.0, 0.5);
-            let (ex, ey) = uv(transform.as_ref(), 1.0, 0.5);
-            let g = Gradient::new_linear(
-                Point::new(x + sx * w, y + sy * h),
-                Point::new(x + ex * w, y + ey * h),
-            )
-            .with_stops(stops(s).as_slice());
+            let g = linear(b, transform.as_ref(), s);
             shape.fill(canvas, t, &Brush::Gradient(g), None);
         }
         FillPaint::GradientRadial {
@@ -569,13 +605,11 @@ fn fill_paint(
             stops: s,
         } if !s.is_empty() => {
             let (cx, cy) = uv(transform.as_ref(), 0.5, 0.5);
-            let g = Gradient::new_sweep(
-                Point::new(x + cx * w, y + cy * h),
-                0.0,
-                std::f32::consts::TAU,
-            )
-            .with_stops(stops(s).as_slice());
-            shape.fill(canvas, t, &Brush::Gradient(g), None);
+            let g = Gradient::new_sweep(Point::ZERO, 0.0, std::f32::consts::TAU)
+                .with_stops(stops(s).as_slice());
+            let turn = transform.as_ref().map_or(0.0, |m| (m.c * h).atan2(m.a * w));
+            let at = Affine::translate((x + cx * w, y + cy * h)) * Affine::rotate(turn);
+            shape.fill(canvas, t, &Brush::Gradient(g), Some(at));
         }
         // Images, and gradients without stops: nothing an embed draws.
         _ => {}
@@ -618,7 +652,10 @@ fn closed_only(p: &BezPath) -> BezPath {
 }
 
 /// A laid-out line of text: its coloured pieces and its width.
-type Line<'a> = (Vec<(BezPath, &'a Rgba)>, f64);
+type Line<'a> = (
+    Vec<(Affine, Arc<crate::render::canvas::text::Line>, &'a Rgba)>,
+    f64,
+);
 
 fn cased(text: &str, case: &TextCase) -> String {
     match case {
@@ -632,7 +669,7 @@ static PATHS: LazyLock<Mutex<HashMap<String, Arc<BezPath>>>> =
     LazyLock::new(|| Mutex::new(HashMap::new()));
 
 /// SVG path data, parsed once.
-fn parsed(d: &str) -> Option<Arc<BezPath>> {
+pub(crate) fn parsed(d: &str) -> Option<Arc<BezPath>> {
     if let Some(hit) = PATHS.lock().ok()?.get(d) {
         return Some(hit.clone());
     }

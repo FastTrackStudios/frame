@@ -622,6 +622,7 @@ pub fn busy_face(variant: usize) -> String {
         when: vec![Condition::on("z/v{n}")],
         make: vec![Assign::new("z/v{n}", 1.0)],
         clear: vec![Assign::new("z/v{n}", 0.0)],
+        none: false,
     });
     let mut meter = Control::new(ControlKind::Meter {
         orientation: Orientation::Vertical,
