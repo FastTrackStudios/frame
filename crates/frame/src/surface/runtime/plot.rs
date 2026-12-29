@@ -76,9 +76,16 @@ impl Trace {
         !self.points.iter().any(|p| p.1.is_finite())
     }
 
-    /// Its line ([`line_path`]).
+    /// Its line ([`line_path`]). A glow is a dozen strokes of one line, each
+    /// of its own width: only `Dots` are drawn for a width, and the others
+    /// share one path.
     #[must_use]
     pub fn line(&self, w: f64, h: f64, dot: f64) -> String {
+        let dot = if self.style == PlotStyle::Dots {
+            dot
+        } else {
+            0.0
+        };
         let key = (true, [w, h, dot].map(f64::to_bits));
         (self.drawn).get(key, || line_path(&self.points, w, h, self.style, dot))
     }
@@ -321,4 +328,38 @@ pub fn sample(points: &[(f64, f64)], x: f64) -> Option<f64> {
     } else {
         a.1 + (b.1 - a.1) * (x - a.0) / span
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn trace(style: PlotStyle) -> Trace {
+        let points = (0..480).map(|i| (f64::from(i) / 479.0, 0.5 + 0.4 * f64::from(i).sin()));
+        Trace {
+            points: Arc::new(points.collect()),
+            style,
+            other: None,
+            baseline: 0.0,
+            marker: None,
+            drawn: Paths::default(),
+        }
+    }
+
+    #[test]
+    fn strokes_of_every_width_share_a_lines_path() {
+        let glow = trace(PlotStyle::Line);
+        for weight in 1..=13 {
+            let path = glow.line(400.0, 200.0, f64::from(weight));
+            let alone = line_path(&glow.points, 400.0, 200.0, glow.style, f64::from(weight));
+            assert_eq!(path, alone, "the path it would have by itself");
+        }
+        assert_eq!(glow.drawn.0.lock().unwrap().len(), 1, "written once");
+    }
+
+    #[test]
+    fn dots_are_drawn_for_their_width() {
+        let dots = trace(PlotStyle::Dots);
+        assert_ne!(dots.line(400.0, 200.0, 2.0), dots.line(400.0, 200.0, 4.0));
+    }
 }
