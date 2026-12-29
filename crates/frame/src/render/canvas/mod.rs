@@ -13,6 +13,7 @@
 pub mod canvas;
 pub mod glyphs;
 pub mod paint;
+mod plain_path;
 pub mod scaled;
 pub mod text;
 

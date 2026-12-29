@@ -23,6 +23,7 @@ use kurbo::{Affine, BezPath, Point, Rect, RoundedRect, RoundedRectRadii, Shape, 
 use peniko::{Brush, Color, ColorStop, Fill, Gradient};
 
 use crate::render::canvas::canvas::{Canvas, Recording, TextAlign, TextRun};
+use crate::render::canvas::plain_path::plain_path;
 use crate::render::canvas::text::Font;
 
 /// Paint `primitives` into `canvas` under `root` (canvas ← primitive space).
@@ -673,7 +674,7 @@ pub(crate) fn parsed(d: &str) -> Option<Arc<BezPath>> {
     if let Some(hit) = PATHS.lock().ok()?.get(d) {
         return Some(hit.clone());
     }
-    let p = Arc::new(BezPath::from_svg(d).ok()?);
+    let p = Arc::new(plain_path(d).or_else(|| BezPath::from_svg(d).ok())?);
     if let Ok(mut m) = PATHS.lock() {
         // Plots are new path data every frame; don't hoard them.
         if m.len() > 2048 {
