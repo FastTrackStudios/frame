@@ -409,6 +409,23 @@ impl Animator {
             .and_then(|i| self.outputs[*i])
     }
 
+    /// The nodes with a motion that may go on while no value is set: one
+    /// that takes time, or reads a feed, the clock or the pointer. The others
+    /// are where the values put them.
+    pub(crate) fn running(&self) -> impl Iterator<Item = NodeId> + '_ {
+        let mut runs = vec![false; self.progs.len()];
+        for &i in &self.order {
+            let p = &self.progs[i];
+            let set = |s: &usize| matches!(self.keys[*s], Key::Source(Source::Param { .. }));
+            runs[i] = p.timed
+                || p.looped
+                || !matches!(p.motion.dynamics, Dynamics::Follow)
+                || !p.samples.iter().all(set)
+                || p.motions.iter().any(|m| runs[*m]);
+        }
+        (self.progs.iter().zip(runs)).filter_map(|(p, runs)| runs.then_some(p.node))
+    }
+
     /// Rebuild from an edited scene, keeping each motion's state when its
     /// node, slot and dynamics kind are unchanged (and the clock).
     pub fn swap(&mut self, scene: &Scene) {

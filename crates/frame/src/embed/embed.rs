@@ -497,7 +497,7 @@ impl Embed {
 
     /// Work out what the live pass draws, for the tree as it is.
     fn look_again(&mut self) {
-        self.live = live_nodes(self.runtime.surface());
+        self.live = live_nodes(self.runtime.surface(), self.runtime.running());
         self.live.extend(self.runtime.clocked());
         let controls = self.runtime.surface().controls.iter();
         let still = controls
@@ -931,10 +931,10 @@ fn defaults(catalog: &Catalog) -> Values {
 
 /// Nodes whose drawing moves with feeds or time: every control reading a
 /// stream (plots, meters, gauges, stream-fed readouts and curves), and
-/// every node with motion — each with its subtree.
-fn live_nodes(surface: &Surface) -> HashSet<NodeId> {
+/// every node whose motion runs (`running`) — each with its subtree.
+fn live_nodes(surface: &Surface, running: Vec<NodeId>) -> HashSet<NodeId> {
     let scene: &Scene = &surface.scene;
-    let mut roots: Vec<NodeId> = Vec::new();
+    let mut roots = running;
     for (id, c) in &surface.controls {
         let streamed = matches!(
             &c.binding,
@@ -950,13 +950,6 @@ fn live_nodes(surface: &Surface) -> HashSet<NodeId> {
             roots.extend(c.slots.iter().map(|s| NodeId(s.node)));
         }
     }
-    roots.extend(
-        scene
-            .nodes
-            .values()
-            .filter(|n| !n.motion.is_empty())
-            .map(|n| n.id),
-    );
     let mut out = HashSet::new();
     for r in roots {
         out.extend(scene.walk(r));
