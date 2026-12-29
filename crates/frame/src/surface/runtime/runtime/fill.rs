@@ -35,7 +35,7 @@ impl Runtime {
                 return false;
             }
             if let Some(c) = self.surface.controls.get(&id) {
-                let holds = c.show_if.as_ref().is_none_or(|cond| self.holds(cond));
+                let holds = !self.put_away(id, c);
                 let up = match c.kind {
                     ControlKind::Popover { .. } => {
                         self.popover_target(id).is_some() || self.popover_origin(id).is_some()

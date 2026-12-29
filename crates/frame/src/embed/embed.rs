@@ -37,6 +37,9 @@ use crate::embed::form::{EmbedHost, SizeHints, Tier};
 use crate::embed::paint::paint_filtered;
 use crate::embed::text::Font;
 
+mod layers;
+pub use layers::PanelLayer;
+
 /// Param values in engineering units (a choice's option index, a
 /// toggle's 0/1), by address.
 pub type Values = BTreeMap<String, f64>;
@@ -233,6 +236,8 @@ pub struct Embed {
     tier: Tier,
     /// Nodes drawn in the live pass.
     live: HashSet<NodeId>,
+    /// The feeds a curve outside it reads.
+    still_reads: HashSet<EntryId>,
     /// What the runtime's tree was when `live` was worked out.
     tree: u64,
     /// The record pass needs repainting.
@@ -248,6 +253,9 @@ pub struct Embed {
     /// Last frame of each feed, replayed into a rebuilt runtime.
     frames: HashMap<EntryId, StreamFrame>,
     font: Font,
+    /// `font` with the document's own over it, once worked out.
+    scene_font: Option<Font>,
+    layers: layers::Layers,
     builds: u64,
 }
 
@@ -289,6 +297,7 @@ impl Embed {
             size,
             tier: Tier::at(size.0),
             live: HashSet::new(),
+            still_reads: HashSet::new(),
             tree: 0,
             dirty: true,
             transitioning: false,
@@ -298,6 +307,8 @@ impl Embed {
             key_ups: false,
             frames: HashMap::new(),
             font: Font::default(),
+            scene_font: None,
+            layers: layers::Layers::default(),
             builds: 1,
         };
         e.rebuild_on = built.rebuild_on.into_iter().map(|a| (a, 0.0)).collect();
@@ -309,6 +320,8 @@ impl Embed {
     #[must_use]
     pub fn with_font(mut self, font: Font) -> Self {
         self.font = font;
+        self.scene_font = None;
+        let _ = self.own_font();
         self.dirty = true;
         self
     }
@@ -471,18 +484,45 @@ impl Embed {
                 })
                 .collect();
         self.derived_nodes = self.derived.iter().map(|d| d.node).collect();
+        self.scene_font = None;
         self.look_again();
         self.runtime.set_boxes(boxes);
         for (addr, v) in &mut self.rebuild_on {
             *v = self.runtime.real(addr).unwrap_or(f64::NAN);
         }
         self.dirty = true;
+        // The new runtime measures text with it.
+        let _ = self.own_font();
     }
 
     /// Work out what the live pass draws, for the tree as it is.
     fn look_again(&mut self) {
         self.live = live_nodes(self.runtime.surface());
+        self.live.extend(self.runtime.clocked());
+        let controls = self.runtime.surface().controls.iter();
+        let still = controls
+            .filter(|(n, _)| !self.live.contains(n))
+            .flat_map(|(_, c)| c.curve_inputs());
+        self.still_reads = still.filter_map(|i| i.source.feed()).cloned().collect();
         self.tree = self.runtime.tree_changes();
+    }
+
+    /// The font labels are set in: the document's own faces over the host's.
+    /// Kept, and with it the lines already set.
+    fn own_font(&mut self) -> Font {
+        if let Some(font) = &self.scene_font {
+            return font.clone();
+        }
+        let scene = &self.runtime.surface().scene;
+        let font = self.font.for_scene(scene).into_owned();
+        // Where a text ends is asked of the font it is drawn in.
+        let ruler = font.clone();
+        self.runtime.set_text_measure(Arc::new(move |data, text| {
+            let spec = crate::render::fonts::text_font(data);
+            ruler.width_of(&spec, text, data.font_size, data.letter_spacing)
+        }));
+        self.scene_font = Some(font.clone());
+        font
     }
 
     /// Relayout if a param the layout depends on moved (never mid-gesture).
@@ -511,20 +551,18 @@ impl Embed {
         self.settle();
     }
 
+    /// The host's clock, in seconds, for what runs on time. Time alone moves
+    /// only what is live.
+    pub fn set_clock(&mut self, seconds: f64) {
+        self.runtime.set_clock(seconds);
+    }
+
     /// A feed frame at `t` ms. Feeds only touch the live pass — unless a
     /// curve reads the feed, which moves the record pass too.
     pub fn apply_frame(&mut self, frame: StreamFrame, t: f64) {
-        if self.curve_reads(&frame.id) {
-            self.dirty = true;
-        }
+        self.dirty |= self.still_reads.contains(&frame.id);
         self.frames.insert(frame.id.clone(), frame.clone());
         self.runtime.apply_frame(frame, t);
-    }
-
-    fn curve_reads(&self, id: &EntryId) -> bool {
-        self.runtime.surface().controls.iter().any(|(n, c)| {
-            !self.live.contains(n) && c.curve_inputs().any(|i| i.source.feed() == Some(id))
-        })
     }
 
     /// Flush coalesced edits (call once a frame while a gesture is live).
@@ -564,6 +602,11 @@ impl Embed {
 
     fn frame(&self, t: f64) -> Drawn {
         let mut scene = self.runtime.draw(t, self.page, &self.derived_nodes);
+        self.derive(&mut scene);
+        scene
+    }
+
+    fn derive(&self, scene: &mut Drawn) {
         if !self.derived.is_empty() {
             let values = self.values();
             for d in &self.derived {
@@ -572,7 +615,6 @@ impl Embed {
                 }
             }
         }
-        scene
     }
 
     /// Paint the params-only part into `canvas` under `at` (canvas ← strip
@@ -628,7 +670,7 @@ impl Embed {
         self.settle();
         let scene = self.frame(t);
         let prims = crate::render::build_scene_primitives(&scene, self.page);
-        let font = self.font.for_scene(&scene);
+        let font = self.own_font();
         crate::embed::paint::paint_primitives(
             canvas,
             &prims,
@@ -901,7 +943,8 @@ fn live_nodes(surface: &Surface) -> HashSet<NodeId> {
                 ..
             })
         ) || matches!(&c.kind, ControlKind::Plot { .. })
-            || c.curve_inputs().any(|i| i.source.feed().is_some());
+            || c.curve_inputs().any(|i| i.source.feed().is_some())
+            || c.moved.as_ref().is_some_and(|m| m.now.is_some());
         if streamed {
             roots.push(*id);
             roots.extend(c.slots.iter().map(|s| NodeId(s.node)));

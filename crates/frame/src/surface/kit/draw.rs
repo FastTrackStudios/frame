@@ -134,21 +134,25 @@ pub fn radial(s: &[(f64, &str)]) -> Paint {
 /// (0 = up, clockwise) — brushed-metal caps and anisotropic sheen.
 #[must_use]
 pub fn conic(start_deg: f64, s: &[(f64, &str)]) -> Paint {
+    paint(PaintKind::AngularGradient {
+        stops: stops(s),
+        transform: Some(sweep_from(start_deg)),
+    })
+}
+
+/// Where a sweep's transform puts its start: `start_deg` (0 = up, clockwise).
+pub(crate) fn sweep_from(start_deg: f64) -> Transform {
     // The renderer's sweep starts at +x; kit angles start at up.
     let a = (start_deg - 90.0).to_radians();
     let (c, sn) = (a.cos(), a.sin());
-    let t = Transform {
+    Transform {
         a: c,
         b: -sn,
         tx: 0.5 - 0.5 * c + 0.5 * sn,
         c: sn,
         d: c,
         ty: 0.5 - 0.5 * sn - 0.5 * c,
-    };
-    paint(PaintKind::AngularGradient {
-        stops: stops(s),
-        transform: Some(t),
-    })
+    }
 }
 
 // ── effects ──────────────────────────────────────────────────────────────

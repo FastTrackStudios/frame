@@ -347,6 +347,11 @@ pub enum Command {
     Add,
     /// Step a choice to its previous option, wrapping.
     CycleBack { addr: ParamAddr },
+    /// Select the item after this one, of those that are there, round and
+    /// round (the next band, from the panel of the one selected).
+    SelectNext,
+    /// The one before it.
+    SelectBefore,
     /// Let go of what the control `node` holds
     /// ([`Control::hold`](crate::surface::proto::Control)): it starts again
     /// from the next reading.
@@ -370,9 +375,24 @@ pub struct Condition {
     #[serde(default)]
     #[facet(default)]
     pub not: bool,
+    /// In a repeat's [`Uses`](super::Uses): it holds for the item at the
+    /// param's value, the first at 0. One shows at a time, the one a choice
+    /// picks (a tab's page).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[facet(default)]
+    pub place: bool,
 }
 
 impl Condition {
+    /// The item at this param's value ([`Self::place`]).
+    #[must_use]
+    pub fn place(addr: impl Into<String>) -> Self {
+        Self {
+            place: true,
+            ..Self::any_of(addr, &[])
+        }
+    }
+
     /// On (≥ 0.5 for a toggle).
     #[must_use]
     pub fn on(addr: impl Into<String>) -> Self {
@@ -381,6 +401,7 @@ impl Condition {
             any_of: Vec::new(),
             at_least: 0.5,
             not: false,
+            place: false,
         }
     }
 
@@ -392,6 +413,7 @@ impl Condition {
             any_of: values.to_vec(),
             at_least: 0.0,
             not: false,
+            place: false,
         }
     }
 
@@ -414,7 +436,9 @@ impl Condition {
 }
 
 /// A control's vertical range, picked by a choice param: option `i` spans
-/// `-spans[i]..spans[i]` (an EQ's ±3 / ±6 / ±12 dB).
+/// `-spans[i]..spans[i]` (an EQ's ±3 / ±6 / ±12 dB). A gauge keeps its end
+/// nearest 0 dB and reaches as far as the span the other way (a meter's
+/// 30 / 60 / 90 dB).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Facet)]
 pub struct Zoom {
     pub param: ParamAddr,
@@ -430,6 +454,10 @@ pub struct Zoom {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[facet(default)]
     pub grow: Option<Grow>,
+    /// A curve's horizontal axis spans the same (level against level).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[facet(default)]
+    pub across: bool,
 }
 
 impl Zoom {
@@ -441,6 +469,7 @@ impl Zoom {
             ease_ms: 0.0,
             easing: Easing::Linear,
             grow: None,
+            across: false,
         }
     }
 
@@ -761,6 +790,20 @@ pub enum Placement {
     /// (a touchscreen's, where a panel following the band would sit under
     /// the finger). Up while its context is (the active band).
     Pinned,
+    /// As [`Placement::DockBottom`], over its area's handles instead of
+    /// under them: what it covers is out of reach while it is up.
+    DockBottomOver,
+}
+
+impl Placement {
+    /// Stays on an edge of its anchor's area.
+    #[must_use]
+    pub const fn is_docked(self) -> bool {
+        matches!(
+            self,
+            Self::DockBottom | Self::DockTop | Self::DockBottomOver
+        )
+    }
 }
 
 /// When a popover is up.

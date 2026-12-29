@@ -279,3 +279,46 @@ fn a_tail_in_a_panel_is_the_items_own() {
     assert!(first > -30.0, "{first}");
     near(top(&mut ui, 2), first, 0.5);
 }
+
+/// The panel of the band selected steps on to the next one that is there,
+/// round and round, and back.
+#[test]
+fn a_panel_steps_through_the_items_there_are() {
+    let step = |i: u128, name: &str, x: f64, command: Command| {
+        let control = Control::new(ControlKind::Button {
+            mode: ButtonMode::Trigger,
+        })
+        .interacting(Interact {
+            press: vec![command],
+            ..Interact::default()
+        });
+        let place = format!("name=\"{name}\" x={x} y=10 w=20 h=40");
+        el("Frame", id(i), &place, Some(&control), "")
+    };
+    let steps = step(70, "before", 120.0, Command::SelectBefore)
+        + &step(71, "next", 160.0, Command::SelectNext);
+    let markup = eq_face_with(&canvas(), &handle(), &panel(), "", &steps);
+    let mut ui = Ui::new(&markup, eq_catalog());
+    // Three of the four are on.
+    for n in 1..=BANDS {
+        ui.band(n, 100.0 * 3.0_f64.powi(n as i32), 3.0);
+    }
+    let handles: Vec<NodeId> = (1..=BANDS)
+        .map(|n| ui.instance(&format!("handle {n}")))
+        .collect();
+    ui.set("eq/b3_used", 0.0);
+    ui.rt.select(&handles[..1]);
+    let selected = |ui: &mut Ui, name: &str| {
+        let (x, y) = ui.middle(name);
+        ui.click(x, y);
+        ui.wait(500.0);
+        let at = ui.rt.selection();
+        assert_eq!(at.len(), 1);
+        handles.iter().position(|h| *h == at[0]).unwrap() + 1
+    };
+    let on: Vec<usize> = (0..3).map(|_| selected(&mut ui, "next")).collect();
+    assert_eq!(on, [2, 4, 1]);
+    let back: Vec<usize> = (0..3).map(|_| selected(&mut ui, "before")).collect();
+    assert_eq!(back, [4, 2, 1]);
+    assert_eq!(ui.calls, [], "it changes nothing");
+}

@@ -141,6 +141,7 @@ fn a_link_may_wait_for_its_keys_or_a_condition() {
             at_least: 0.0,
             any_of: Vec::new(),
             not: false,
+            place: false,
         });
         i.links = vec![l];
     });

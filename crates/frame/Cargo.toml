@@ -125,6 +125,11 @@ path = "tests/loro_scene.rs"
 required-features = ["figma", "io"]
 
 [[test]]
+name = "panel_layers"
+path = "tests/panel_layers.rs"
+required-features = ["cpu", "embed"]
+
+[[test]]
 name = "theme_host"
 path = "tests/theme_host.rs"
 required-features = ["embed", "theme"]

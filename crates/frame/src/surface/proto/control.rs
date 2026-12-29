@@ -10,7 +10,7 @@ use facet::Facet;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
-use crate::surface::proto::behavior::{CurveRef, DrawRule, Hold, PeakRule, Presence, Uses};
+use crate::surface::proto::behavior::{CurveRef, DrawRule, Hold, Moved, PeakRule, Presence, Uses};
 use crate::surface::proto::curve::Curve;
 use crate::surface::proto::interact::{
     AddRule, ClickAction, Command, Condition, Interact, MenuItem, Placement, Show, Window, Zoom,
@@ -444,6 +444,7 @@ impl HandleAxis {
 pub const BUILTIN_CURVES: &[(&str, &[&str])] = &[
     ("eq.response", &[]),
     ("comp.transfer", &["threshold", "ratio"]),
+    ("dynamics.history", &["input"]),
     ("adsr.envelope", &["attack", "decay", "sustain", "release"]),
     ("filter.response", &["freq"]),
     ("spectrum.collision", &["a", "b"]),
@@ -634,14 +635,25 @@ pub enum SlotRole {
     Needle,
     /// Its outline is replaced by an arc from the start angle to the value.
     ValueArc,
-    /// Arc showing the modulation range.
+    /// Its outline is replaced by an arc from the value to as far as what
+    /// [moves](Moved) it may take it.
     ModArc,
+    /// Rotates to where what [moves](Moved) the value has it now; hidden
+    /// without a reading.
+    ModNeedle,
     /// Grows along the control's axis with the value (fader fill, meter bar).
     Fill,
+    /// Grows like a `Fill`, but its gradients stay as they are drawn at its
+    /// full length: the value uncovers them (a meter blue below, white on
+    /// top).
+    Uncovered,
     /// Moves along the axis with the value (fader cap).
     Thumb,
     /// Its text becomes the formatted value.
     Value,
+    /// Its text becomes the unit the value is printed with (`Hz`, then
+    /// `kHz`), which the `Value` text then leaves out.
+    Unit,
     /// Its text becomes the bound parameter's name (unless authored).
     Label,
     /// Visible (full opacity) when on, dimmed when off.
@@ -693,6 +705,17 @@ pub enum SlotRole {
     /// to the pointer: its outline becomes it (stroke it), and it is hidden
     /// while nothing is carried.
     CarryLine,
+    /// Goes where the value's text ends, as far behind it as it is drawn
+    /// from the text's own left edge (the mark of a button that opens a
+    /// menu).
+    After,
+    /// In a popover: the middle of its gradients stands at the popover's
+    /// anchor, along the popover (light on its edge under the band it is
+    /// for), never nearer its ends than a quarter of its height.
+    Pointer,
+    /// In a popover above or below its anchor (docked too): a line from its
+    /// edge to the anchor. Its own width; its first end is the anchor's.
+    Link,
 }
 
 /// "Node `node` plays `role`." `node` is a design node id (uuid).
@@ -788,6 +811,11 @@ pub struct Control {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[facet(default)]
     pub arc_from: Option<f64>,
+    /// The sweep of colour in its `ValueArc`s runs along the arc that is
+    /// shown, from where it starts to the value, not round the whole circle.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[facet(default)]
+    pub arc_sweeps: bool,
     /// It shows the furthest reading of its feed, held.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[facet(default)]
@@ -801,6 +829,16 @@ pub struct Control {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[facet(default)]
     pub uses: Option<Uses>,
+    /// What moves its value by itself.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[facet(default)]
+    pub moved: Option<Moved>,
+    /// In an item of a `Repeat`: it is drawn only while the item with the
+    /// same number of this repeat (its own, or another) is the active one,
+    /// the one picked or under the pointer (a band's curve, brighter).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[facet(default)]
+    pub while_active: Option<Uuid>,
 }
 
 /// 0 VU = −18 dBFS: the digital operating level every VU meter is
@@ -890,9 +928,12 @@ impl Control {
             samples: None,
             to_edges: false,
             arc_from: None,
+            arc_sweeps: false,
             hold: None,
             window: None,
             uses: None,
+            moved: None,
+            while_active: None,
         }
     }
 
@@ -983,6 +1024,7 @@ impl Control {
             }
             _ => {}
         }
+        out.extend(self.moved.iter().filter_map(|m| m.by.as_ref()));
         if let Some(i) = &self.interact {
             for r in &i.wheel {
                 out.push(&r.target);

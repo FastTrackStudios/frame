@@ -32,6 +32,9 @@ struct CurveCache {
     /// Curves reading a stream or the clock: each only its latest, with the
     /// key it was made for (their inputs hardly ever come back).
     live: HashMap<u64, (u64, Arc<Vec<Series>>)>,
+    /// What each curve control shows: its latest trace, the key it was made
+    /// for, and the series it is of (kept, so that none takes their place).
+    traces: HashMap<usize, (u64, [Option<Arc<Vec<Series>>>; 2], Trace)>,
     evaluations: u64,
 }
 
@@ -40,6 +43,7 @@ impl CurveCache {
     fn forget(&mut self) {
         self.results.clear();
         self.live.clear();
+        self.traces.clear();
     }
 }
 
@@ -752,6 +756,7 @@ impl Runtime {
             other: None,
             baseline: baseline(style, y),
             marker: None,
+            drawn: Default::default(),
         })
     }
 
@@ -899,7 +904,12 @@ impl Runtime {
         else {
             return None;
         };
-        let x = &self.seen_axis(control, x);
+        let across = control.zoom.as_ref().is_some_and(|z| z.across);
+        let x = &if across {
+            self.zoomed_axis(control, x)
+        } else {
+            self.seen_axis(control, x)
+        };
         let line = |s: &Series, y: &PlotRange| {
             let points = s.points.iter();
             let mut points = points
@@ -911,21 +921,67 @@ impl Runtime {
             points
         };
         let all = self.curve_series(provider, inputs, x, control.samples)?;
-        let s = pick(&all, series.as_deref())?;
         let y = &self.zoomed_range(control, y);
-        let points: Vec<(f64, f64)> = line(s, y);
-        let other = control.between.as_ref().map(|b| {
+        let between = control.between.as_ref();
+        let other = between.and_then(|b| {
             let name = b.provider.as_deref().unwrap_or(provider);
             let args = if b.inputs.is_empty() {
                 inputs
             } else {
                 &b.inputs
             };
-            let all = self.curve_series(name, args, x, control.samples);
-            let s = all.as_ref().and_then(|a| pick(a, b.series.as_deref()));
-            Arc::new(s.map_or_else(Vec::new, |s| line(s, y)))
+            self.curve_series(name, args, x, control.samples)
         });
-        let marker = inputs.iter().find(|i| i.name == "marker").and_then(|m| {
+        let which = std::ptr::from_ref(control) as usize;
+        let key = {
+            let mut key = std::collections::hash_map::DefaultHasher::new();
+            hash_axis(x, &mut key);
+            (
+                y.min.to_bits(),
+                y.max.to_bits(),
+                series,
+                control.window.is_some(),
+            )
+                .hash(&mut key);
+            std::mem::discriminant(style).hash(&mut key);
+            between.map(|b| &b.series).hash(&mut key);
+            key.finish()
+        };
+        let same = |a: &Option<Arc<_>>, b: Option<&Arc<_>>| match (a, b) {
+            (Some(a), Some(b)) => Arc::ptr_eq(a, b),
+            (a, b) => a.is_none() && b.is_none(),
+        };
+        let kept = (self.cache().traces.get(&which))
+            .filter(|(k, of, _)| {
+                *k == key && same(&of[0], Some(&all)) && same(&of[1], other.as_ref())
+            })
+            .map(|(_, _, trace)| trace.clone());
+        let mut trace = match kept {
+            Some(trace) => trace,
+            None => {
+                let points = Arc::new(line(pick(&all, series.as_deref())?, y));
+                let beside = between.map(|b| {
+                    let s = other.as_ref().and_then(|a| pick(a, b.series.as_deref()));
+                    Arc::new(s.map_or_else(Vec::new, |s| line(s, y)))
+                });
+                let trace = Trace {
+                    points,
+                    style: *style,
+                    other: beside,
+                    baseline: baseline(*style, y),
+                    marker: None,
+                    drawn: Default::default(),
+                };
+                let mut cache = self.cache();
+                if cache.traces.len() >= CURVE_CACHE_MAX {
+                    cache.traces.clear();
+                }
+                let of = [Some(all.clone()), other];
+                cache.traces.insert(which, (key, of, trace.clone()));
+                trace
+            }
+        };
+        trace.marker = inputs.iter().find(|i| i.name == "marker").and_then(|m| {
             let at = match &m.source {
                 InputSource::Param { addr } => self.real(addr),
                 InputSource::Stream { id, channel } => self.stream_value(id, *channel),
@@ -937,16 +993,10 @@ impl Runtime {
                 return None;
             }
             let u = u.clamp(0.0, 1.0);
-            let v = plot::sample(&points, u)?;
+            let v = plot::sample(&trace.points, u)?;
             Some((u, v))
         });
-        Some(Trace {
-            points: Arc::new(points),
-            style: *style,
-            other,
-            baseline: baseline(*style, y),
-            marker,
-        })
+        Some(trace)
     }
 
     /// Where a handle stands for its value now, as a share of it.
@@ -1281,13 +1331,25 @@ impl Runtime {
                 })
                 && self.hittable(id, c)
         };
-        // Handles are drawn over a docked panel, and hit first.
-        self.topmost(root, false, &|id, c| {
+        // Handles are drawn over a docked panel, and hit first; not through
+        // what is drawn over them.
+        let any = self.topmost(root, false, &under);
+        let canvas = |id: NodeId| {
+            let control = self.surface.controls.get(&id);
+            control.is_some_and(|c| matches!(c.kind, ControlKind::Canvas { .. }))
+        };
+        if any.is_some_and(|id| self.index.carried.contains(&id)) {
+            return any;
+        }
+        let handle = self.topmost(root, false, &|id, c| {
             (matches!(c.kind, ControlKind::Handle { .. }) || self.index.carried.contains(&id))
                 && under(id, c)
-        })
-        .or_else(|| self.hit_floating_where(x, y, true))
-        .or_else(|| self.topmost(root, false, &under))
+        });
+        match handle {
+            Some(_) if !any.is_some_and(canvas) => any,
+            Some(handle) => Some(handle),
+            None => self.hit_floating_where(x, y, true).or(any),
+        }
     }
 
     /// Feed pointer input at time `t` (ms). A control captures the pointer
@@ -1760,9 +1822,18 @@ impl Runtime {
                 },
                 Some(Source::Stream { id: sid, .. }),
             ) if level_stream(sid) || control.select.is_some() => {
+                let (mut floor_db, mut ceiling_db) = (*floor_db, *ceiling_db);
+                if let Some(span) = self.zoom_span(control) {
+                    let far = if floor_db.abs() > ceiling_db.abs() {
+                        &mut floor_db
+                    } else {
+                        &mut ceiling_db
+                    };
+                    *far = span.copysign(*far);
+                }
                 let scale = MeterScale {
-                    floor_db: *floor_db,
-                    ceiling_db: *ceiling_db,
+                    floor_db,
+                    ceiling_db,
                     curve: curve(),
                 };
                 self.meter_state(id, control, &scale, t)

@@ -296,6 +296,10 @@ index inside a `Repeat` (and in a popover or menu with a `context`).
 - `leave_delay_ms`, `fade_out_ms`: how it goes. Until it is gone the pointer
   can go onto it and bring it back, for the item it showed.
 
+- `placement`: `DockBottom` and `DockTop` keep to an edge of the anchor's area,
+  under its handles; `DockBottomOver` is over them, and they are out of reach
+  where it covers them.
+
 ### Filling between two curves (`between`)
 
 A `Curve`'s `Area` slots fill down to its baseline; with `between` they fill
@@ -326,6 +330,10 @@ plot (handles, curves, canvas) the same zoom.
   fractions of its height (it goes on under a bar).
 - `margin`: how far past the edge the pointer goes first, as a fraction of the
   height; each further step takes as much again.
+
+With `across` a curve's horizontal axis spans the same: a compressor's transfer
+curve, level against level. A gauge with a zoom keeps its end nearest 0 dB and
+reaches as far as the span the other way: a meter's 30, 60 or 90 dB.
 
 ### Drawing on a canvas (`draw`)
 
@@ -492,10 +500,15 @@ of `when` holds.
 "uses":{"when":[{"addr":"eq/b{n}_gain","any_of":[0],"not":true}],"make":[{"addr":"eq/b{n}_gain","value":3}],"clear":[{"addr":"eq/b{n}_gain","value":0}]}
 ```
 
+- `"none":true`: the other way round, there while none of them holds: what
+  stands in until one does.
 - `make`: set when an item is added (a double-click on a canvas, a peak, a
   fitted drawing), before the place and values the add itself gives it.
 - `clear`: set when one is removed. Lint warns where that leaves it there.
 - With a `used` as well, either will do; adding and removing switch it too.
+
+`{"addr":"comp/shown","place":true}` holds for the item at the param's value,
+the first at 0: one shows at a time, the one a choice picks (a tab's page).
 
 ### Dragging one control onto another (`carries`, `takes`)
 
@@ -518,6 +531,52 @@ of connections gets the source's number and the knob's.
   `TakesOver` (on the one under the pointer) and, on the source, `CarryLine` (a
   stroked vector that becomes the line to the pointer; draw it above the rest).
 - Escape, or letting go elsewhere, drops it.
+
+### A mark behind a value (`After`)
+
+The node in slot `After` stands where the text in the control's `Value` slot
+ends, as far behind it as it is drawn from that text's left edge: the little
+triangle of a button that opens a menu, whatever its value is called. A
+format's `minus` prints `−` before a negative number instead of a hyphen; its
+`short` prints two figures (`9.0`, `13`) where no `decimals` are given.
+
+### A value and its unit apart (`Unit`)
+
+The text in slot `Unit` becomes the unit the value is printed with, and the
+`Value` text is then only the number: `850` over `Hz`, `3.90` over `kHz`.
+
+### A value that is moved by itself (`moved`)
+
+Beside what a control is set to, where something else takes its value: an EQ
+band's gain that follows the music, a cutoff under an LFO.
+
+```jsx
+"moved":{"by":"eq/b1_dyn_range","now":"eq/b1_gain_now"}
+```
+
+- `by`: the param that says how far it may go from the value. The `ModArc`
+  slots are the arc between the two.
+- `now`: the feed that says where it is. The `ModNeedle` slots turn there.
+
+### Something of the active item only (`while_active`)
+
+`"while_active":"…repeat…"` on a control in an item of a `Repeat`: it is drawn
+only while the item with the same number of that repeat is the active one,
+picked or under the pointer. The curves of an EQ's bands are under its handles,
+in a repeat of their own; the picked band's is brighter.
+
+### A popover that points at its anchor (`Pointer`, `Link`)
+
+A popover near the edge of its area stands beside what it is for. A `Pointer`
+slot's gradients (fills and stroke) are moved along the popover until their
+middle, where they are drawn, stands at the anchor: light on the panel's edge
+under the band it belongs to. A `Link` slot is a line from that edge to the
+anchor, as wide as it is drawn; its first end (a gradient's) is the anchor's.
+
+### A bar that is uncovered (`Uncovered`)
+
+Slot `Uncovered` grows with the value as `Fill` does, but its gradients stay as
+they are drawn at its full length, so a colour stands for a level.
 
 ### A reading that is held (`hold`)
 
@@ -548,9 +607,18 @@ needle goes on as it is.
   colour too, every stop as bright next to the brightest as it was, with its
   alpha. Without it only solid paints are tinted.
 - `arc_from`: where a `ValueArc` starts, in the param's units.
+- `arc_sweeps: true`: an `AngularGradient` in a `ValueArc` runs along the arc
+  that is shown (its first stop where the arc starts, its last at the value),
+  not round the circle.
+- The ends of a `ValueArc` or `ModArc`: the node's corner radius rounds them,
+  its stroke's `dash_offset` takes them that many px further along. Rings on
+  top of each other, each further out and past the ends, are a blurred arc.
 - `peaks.range`: `{"param":"eq/analyser_range","spans":[[-60,0],[-90,0]]}`, the
   canvas's dB by a choice param, instead of `min` and `max`.
 - `{"CycleBack":{"addr":"…"}}`: a choice's previous option.
+- `"SelectNext"`, `"SelectBefore"`: the item after (before) this one is
+  selected instead, round and round: a selected band's panel steps through the
+  bands.
 - `{n}` works in the motions of a `Repeat`'s nodes.
 - A press finds a control where it is drawn: on a panel that a motion moves,
   turns or scales, on a handle, and a handle in a popover. One that is dragged

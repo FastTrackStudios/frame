@@ -354,6 +354,7 @@ impl Runtime {
             other: None,
             baseline: 0.5,
             marker: None,
+            drawn: Default::default(),
         })
     }
 

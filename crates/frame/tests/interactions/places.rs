@@ -291,3 +291,52 @@ fn every_press_is_a_click_or_a_drag() {
         assert!(clicked != moved || travel == 12.0);
     }
 }
+
+/// The outline and the sweep of colour of the arc of a knob on `eq/range`.
+fn arc(turned: f64) -> (String, Vec<f64>) {
+    let mut knob = Control::new(ControlKind::Knob {
+        sweep_degrees: 270.0,
+    })
+    .bound(Binding::param("eq/range"))
+    .slot(SlotRole::ValueArc, id(93));
+    knob.arc_sweeps = true;
+    let fills = "fill={[{\"kind\":{\"AngularGradient\":{\"stops\":[{\"position\":0,\"color\":\"#ffffff20\"},{\"position\":1,\"color\":\"#ffffff\"}]}}}]}";
+    let stroke = "stroke-weight=4 stroke-dash-offset=2";
+    let ring = el(
+        "Frame",
+        id(93),
+        &format!("name=\"arc\" w=40 h=40 radius=1 {fills} {stroke}"),
+        None,
+        "",
+    );
+    let face = el("Frame", id(92), "name=\"k\" w=40 h=40", Some(&knob), &ring);
+    let mut ui = Ui::new(
+        &eq_face(&canvas(), &handle(), &panel(), &face),
+        eq_catalog(),
+    );
+    ui.set("eq/range", turned);
+    let scene = ui.frame();
+    let node = scene
+        .node(frame::document::proto::NodeId(id(93)))
+        .expect("the arc");
+    let frame::document::proto::PaintKind::AngularGradient { stops, .. } = &node.fills[0].kind
+    else {
+        panic!("a sweep");
+    };
+    (
+        format!("{:?}", node.fill_geometry),
+        stops.iter().map(|s| s.position * 360.0).collect(),
+    )
+}
+
+#[test]
+fn an_arcs_colour_runs_to_the_value_and_its_ends_go_past_it() {
+    // The whole way: 270 degrees, the gap's middle where the colour starts.
+    let (_, stops) = arc(5.0);
+    near(stops[0], 45.0, 1e-6);
+    near(stops[1], 315.0, 1e-6);
+    // Two fifths of it: as bright at its end.
+    let (outline, stops) = arc(2.0);
+    near(stops[1] - stops[0], 108.0, 1e-6);
+    assert!(outline.contains(" Q "), "round ends: {outline}");
+}

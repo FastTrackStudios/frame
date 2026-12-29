@@ -69,7 +69,7 @@ impl Template {
     /// Whether item `n` is there; `holds` tests a condition.
     pub(super) fn is_used(&self, n: u32, holds: impl Fn(&Condition) -> bool) -> bool {
         match self.whens.get(&n) {
-            Some(any) => any.iter().any(holds),
+            Some(any) => any.iter().any(holds) != self.uses.as_ref().is_some_and(|u| u.none),
             None => !self.conditional(),
         }
     }
@@ -211,6 +211,7 @@ fn listens(surface: &Surface, control: Option<&Control>, id: NodeId) -> bool {
             ) || c.select.is_some()
                 || c.peaks.is_some()
                 || c.curve_inputs().any(|i| i.source.feed().is_some())
+                || c.moved.as_ref().is_some_and(|m| m.now.is_some())
         })
 }
 
@@ -334,6 +335,11 @@ pub fn expand(mut surface: Surface) -> (Surface, Expansion) {
             for n in first..first.saturating_add(count) {
                 let own = |c: &Condition| Condition {
                     addr: ParamAddr::new(substitute(&c.addr.0, n)),
+                    any_of: if c.place {
+                        vec![f64::from(n - first)]
+                    } else {
+                        c.any_of.clone()
+                    },
                     ..c.clone()
                 };
                 let on = template.used_addr(n).map(|a| Condition::on(a.0));
