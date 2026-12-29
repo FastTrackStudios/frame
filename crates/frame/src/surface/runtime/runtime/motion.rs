@@ -42,6 +42,13 @@ impl Runtime {
         self.motion.lock().map_or(0, |a| a.evaluated())
     }
 
+    /// The nodes with a motion that may go on while no value is set.
+    pub(crate) fn running(&self) -> Vec<NodeId> {
+        self.motion
+            .lock()
+            .map_or_else(|_| Vec::new(), |a| a.running().collect())
+    }
+
     /// Register (or override) a shape provider motions can draw with —
     /// an engine's exact room model under `reverb.room`, say.
     pub fn register_shape(&mut self, name: impl Into<String>, f: ShapeFn) {

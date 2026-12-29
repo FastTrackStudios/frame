@@ -93,13 +93,12 @@ impl Embed {
                 }) && !slots.contains(&id)
                     && scene.node(id).is_some_and(|n| n.motion.is_empty())
             };
-        let room = |id: NodeId| {
-            if stays(id) {
-                return None;
-            }
-            let holder = scene.node(id)?.parent?;
-            let b = self.runtime.box_of(holder)?;
-            Some(Rect::new(b.x, b.y, b.x + b.width, b.y + b.height))
+        // Where a node moves: in what holds the outermost of those it moves with.
+        let room = |id: NodeId, places: &Places| {
+            let up = |id: &NodeId| scene.node(*id)?.parent;
+            let with = std::iter::successors(Some(id), up).take_while(|id| self.live.contains(id));
+            let outermost = with.filter(|id| !stays(*id)).last()?;
+            std::iter::successors(up(&outermost), up).find_map(|id| places.get(&id).copied())
         };
         let of = sort(&primitives, &self.live, &room);
         let layer = |l: PanelLayer| kept(&primitives, &|id| of.get(&id) == Some(&l));
@@ -219,12 +218,17 @@ struct Piece {
     layer: PanelLayer,
 }
 
-/// Which layer each painted node goes in. `room`: the box a node that moves
-/// stays in.
+/// Where each node is painted, on the page.
+type Places = HashMap<NodeId, Rect>;
+
+/// Where a node that moves stays, given what was painted before it.
+type Room<'a> = &'a dyn Fn(NodeId, &Places) -> Option<Rect>;
+
+/// Which layer each painted node goes in.
 fn sort(
     primitives: &[PaintPrimitive],
     live: &HashSet<NodeId>,
-    room: &dyn Fn(NodeId) -> Option<Rect>,
+    room: Room<'_>,
 ) -> HashMap<NodeId, PanelLayer> {
     let (mut pieces, of) = pieces(primitives, live, room);
     // What is over something that moves is in the layer over it, and what is
@@ -271,9 +275,11 @@ fn sort(
 fn pieces(
     primitives: &[PaintPrimitive],
     live: &HashSet<NodeId>,
-    room: &dyn Fn(NodeId) -> Option<Rect>,
+    room: Room<'_>,
 ) -> (Vec<Piece>, HashMap<NodeId, usize>) {
     let mut pieces: Vec<Piece> = Vec::new();
+    // By each node's first primitive: what holds others comes before them.
+    let mut places = Places::new();
     let mut of: HashMap<NodeId, usize> = HashMap::new();
     let mut groups = vec![Affine::IDENTITY];
     let mut clips: Vec<Rect> = Vec::new();
@@ -320,15 +326,16 @@ fn pieces(
                 let (Some(id), Some(mut covers)) = (node_of(p), covered(p)) else {
                     continue;
                 };
+                covers = at.transform_rect_bbox(covers);
+                places.entry(id).or_insert(covers);
                 let moves = live.contains(&id);
                 // A frame that only holds others is nowhere itself.
                 if !moves && paints_nothing(p) {
                     continue;
                 }
-                if let Some(room) = moves.then(|| room(id)).flatten() {
+                if let Some(room) = moves.then(|| room(id, &places)).flatten() {
                     covers = covers.union(room);
                 }
-                covers = at.transform_rect_bbox(covers);
                 if let Some(clip) = clips.last() {
                     covers = covers.intersect(*clip);
                 }

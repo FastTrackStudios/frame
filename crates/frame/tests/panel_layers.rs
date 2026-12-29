@@ -1,6 +1,8 @@
 //! A panel in three layers is the panel painted whole, whatever is done to
 //! it, and while only its feeds move only what they move is painted.
 
+use frame::document::proto::Scene;
+use frame::document::proto::motion::{Motion, Target};
 use frame::embed::cpu::Rasterizer;
 use frame::embed::{
     Button, DocumentView, Embed, EmbedHost, Modifiers, PanelLayer, Pointer, Recording,
@@ -33,8 +35,12 @@ impl Pair {
     }
 
     fn unfed() -> Self {
+        Self::of(&big_face::scene())
+    }
+
+    fn of(scene: &Scene) -> Self {
         let embed = || {
-            let surface = Surface::from_scene(big_face::scene());
+            let surface = Surface::from_scene(scene.clone());
             let view = DocumentView::new(surface, big_face::catalog(), EmbedHost::Strip);
             let mut embed = Embed::new(view, EmbedHost::Strip);
             embed.set_size(big_face::W, big_face::H);
@@ -130,8 +136,8 @@ impl Pair {
 #[test]
 fn the_layers_put_together_are_the_panel() {
     let mut pair = Pair::new();
-    // Nothing is over what moves yet.
-    assert_eq!(pair.frame("first"), [PanelLayer::Under]);
+    // The dots are over the spectrum.
+    assert_eq!(pair.frame("first"), STILL);
     pair.set("big/b2_freq", 0.71);
     pair.set("big/b2_level", 0.2);
     pair.frame("a band moved");
@@ -197,4 +203,26 @@ fn what_had_nothing_to_show_is_painted_as_soon_as_it_has() {
         pair.feed(i);
         pair.frame("music");
     }
+}
+
+#[test]
+fn what_a_value_fades_stands_still_until_the_value_is_set() {
+    let mut scene = big_face::scene();
+    for node in scene.nodes.values_mut() {
+        if node.name == "area {n}" {
+            node.motion
+                .push(Motion::new(Target::Opacity).input("norm(big/b{n}_k0)"));
+        }
+    }
+    let mut pair = Pair::of(&scene);
+    pair.set("big/b2_k0", 0.5);
+    pair.feed(0);
+    // The dots stand on the spectrum, and are not drawn again with it.
+    assert_eq!(pair.frame("first"), STILL);
+    for i in 1..4 {
+        pair.feed(i);
+        assert_eq!(pair.frame("only fed"), []);
+    }
+    pair.set("big/b2_k0", 0.9);
+    assert_eq!(pair.frame("faded"), [PanelLayer::Over]);
 }
