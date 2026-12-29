@@ -22,7 +22,7 @@ use crate::surface::runtime::curves::{CurveInputs, CurveRegistry, FeedValues, Se
 use crate::surface::runtime::gesture::{Bounds, Gesture, Input, Key, Output};
 use crate::surface::runtime::meter::{Ballistics, MeterScale, Sense};
 use crate::surface::runtime::plot::{self, Trace};
-use crate::surface::runtime::visual::{ControlState, control_ops, handle_offset};
+use crate::surface::runtime::visual::{ControlState, handle_offset};
 
 /// Evaluated curves, shared by every control asking for the same provider
 /// with the same inputs.

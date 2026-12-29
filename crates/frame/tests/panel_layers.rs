@@ -226,3 +226,38 @@ fn what_a_value_fades_stands_still_until_the_value_is_set() {
     pair.set("big/b2_k0", 0.9);
     assert_eq!(pair.frame("faded"), [PanelLayer::Over]);
 }
+
+#[test]
+fn a_colour_of_the_whole_panel_is_on_what_moves_too() {
+    // Over the spectrum stands a mark, so every layer has something of it.
+    let mark = "<Frame id=\"00000000-0000-0000-0000-00000000f00d\" name=\"mark\" x=300 y=100 w=40 h=20 \
+                fill=\"#ffffff\"></Frame></Frame></Page>";
+    let markup = big_face::markup().replacen("</Frame></Page>", mark, 1);
+    let parsed = |markup: &str| {
+        frame::document::text::parse(markup, Default::default()).expect("the markup")
+    };
+    let plain = parsed(&markup);
+    let mut tint = Control::new(ControlKind::Readout).bound(Binding::param("big/b1_k0"));
+    tint.tint = vec!["#ff4000".into(), "#0040ff".into()];
+    for name in ["line", "ground", "display", "slots", "face", "mark"] {
+        let node = plain.nodes.values().find(|n| n.name == name).expect(name);
+        tint = tint.slot(SlotRole::Tint, node.id.0);
+    }
+    let control = serde_json::to_string(&tint).unwrap();
+    let markup = markup.replacen(
+        "name=\"face\"",
+        &format!("name=\"face\" control={{{control}}}"),
+        1,
+    );
+    let mut pair = Pair::of(&parsed(&markup));
+    pair.feed(0);
+    pair.frame("first");
+    for (i, at) in [0.2, 0.9].into_iter().enumerate() {
+        pair.set("big/b1_k0", at);
+        assert_eq!(pair.frame("another colour"), STILL);
+        pair.feed(i as u32 + 1);
+        assert_eq!(pair.frame("only fed"), []);
+    }
+    pair.set("big/slots", 1.0);
+    pair.frame("a page of the panel opened");
+}

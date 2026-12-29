@@ -65,13 +65,16 @@ impl ControlState {
     }
 }
 
-/// Ops that make `scene` show `state` for the control on `control_node`.
+/// Ops that make `scene` show `state` for the control on `control_node`, on
+/// those of its slots that are `drawn`: one that colours a whole panel has
+/// hundreds, and a reading of a meter draws a few.
 #[must_use]
 pub fn control_ops(
     scene: &Scene,
     control_node: NodeId,
     control: &Control,
     state: &ControlState,
+    drawn: &dyn Fn(NodeId) -> bool,
 ) -> Vec<Op> {
     let mut ops = Vec::new();
     let axis = match control.kind {
@@ -114,6 +117,11 @@ pub fn control_ops(
     }
     for slot in &control.slots {
         let id = NodeId(slot.node);
+        if !drawn(id) {
+            // Every lamp has its number, seen or not.
+            lamp += usize::from(slot.role == SlotRole::Led && scene.node(id).is_some());
+            continue;
+        }
         let Some(node) = scene.node(id) else { continue };
         let parent = node
             .parent

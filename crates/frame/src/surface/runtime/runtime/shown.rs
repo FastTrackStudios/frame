@@ -9,8 +9,8 @@ use std::sync::Mutex;
 use crate::document::proto::{Node, NodeId, NodeKind, Op, Scene};
 use crate::surface::proto::{Control, ControlKind};
 
-use super::{Runtime, control_ops};
-use crate::surface::runtime::visual::sweep_ops;
+use super::Runtime;
+use crate::surface::runtime::visual::{ControlState, control_ops, sweep_ops};
 
 /// A frame's copy of what is seen, with the controls, motions and floating
 /// panels put on it. Given back ([`Runtime::keep`]), the next frame takes it
@@ -101,6 +101,12 @@ impl Drawn {
             }
         }
         let _ = self.scene.transact(ops);
+    }
+
+    /// What `control` shows in `state`, on those of its nodes in the frame.
+    fn show(&mut self, full: &Scene, id: NodeId, control: &Control, state: &ControlState) {
+        let drawn = |id| self.scene.nodes.contains_key(&id);
+        self.put(control_ops(full, id, control, state, &drawn));
     }
 
     /// Those of `ops` whose nodes are in the frame.
@@ -269,7 +275,7 @@ impl Runtime {
             };
             if drives {
                 let state = self.state(*id, control, t);
-                scene.put(control_ops(full, *id, control, &state));
+                scene.show(full, *id, control, &state);
                 if control.arc_sweeps {
                     sweeps.push((control, state));
                 }
@@ -330,7 +336,7 @@ impl Runtime {
                 continue;
             };
             let state = self.state(id, control, t);
-            scene.put(control_ops(full, id, control, &state));
+            scene.show(full, id, control, &state);
             if control.arc_sweeps {
                 sweeps.push((control, state));
             }

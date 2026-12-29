@@ -5,6 +5,7 @@ mod between;
 mod common;
 mod connect;
 mod draw;
+mod drawn;
 mod ends;
 mod feeds;
 mod hands;
