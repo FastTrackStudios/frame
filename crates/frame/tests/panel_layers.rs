@@ -226,3 +226,32 @@ fn what_a_value_fades_stands_still_until_the_value_is_set() {
     pair.set("big/b2_k0", 0.9);
     assert_eq!(pair.frame("faded"), [PanelLayer::Over]);
 }
+
+#[test]
+fn a_colour_of_the_whole_panel_is_on_what_moves_too() {
+    let plain = big_face::scene();
+    let mut tint = Control::new(ControlKind::Readout).bound(Binding::param("big/b1_k0"));
+    tint.tint = vec!["#ff4000".into(), "#0040ff".into()];
+    for name in ["line", "ground", "display", "slots", "face"] {
+        let node = plain.nodes.values().find(|n| n.name == name).expect(name);
+        tint = tint.slot(SlotRole::Tint, node.id.0);
+    }
+    let control = serde_json::to_string(&tint).unwrap();
+    let markup = big_face::markup().replacen(
+        "name=\"face\"",
+        &format!("name=\"face\" control={{{control}}}"),
+        1,
+    );
+    let scene = frame::document::text::parse(&markup, Default::default()).expect("the markup");
+    let mut pair = Pair::of(&scene);
+    pair.feed(0);
+    pair.frame("first");
+    for (i, at) in [0.2, 0.9].into_iter().enumerate() {
+        pair.set("big/b1_k0", at);
+        assert_eq!(pair.frame("another colour"), STILL);
+        pair.feed(i as u32 + 1);
+        assert_eq!(pair.frame("only fed"), []);
+    }
+    pair.set("big/slots", 1.0);
+    pair.frame("a page of the panel opened");
+}
